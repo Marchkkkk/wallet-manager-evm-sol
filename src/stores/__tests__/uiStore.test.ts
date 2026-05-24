@@ -11,6 +11,7 @@ beforeEach(() => {
     selectedTokenKey: INITIAL.selectedTokenKey,
     disabledChains: new Set<string>(),
     tokenSearch: INITIAL.tokenSearch,
+    apiKeyDialogOpen: INITIAL.apiKeyDialogOpen,
   })
 })
 
@@ -23,6 +24,7 @@ describe('uiStore defaults', () => {
     expect(s.disabledChains).toBeInstanceOf(Set)
     expect(s.disabledChains.size).toBe(0)
     expect(s.tokenSearch).toBe('')
+    expect(s.apiKeyDialogOpen).toBe(false)
   })
 })
 
@@ -47,6 +49,14 @@ describe('uiStore simple setters', () => {
   it('setTokenSearch updates the query string', () => {
     useUiStore.getState().setTokenSearch('usdc')
     expect(useUiStore.getState().tokenSearch).toBe('usdc')
+  })
+
+  it('setApiKeyDialogOpen toggles the dialog visibility flag', () => {
+    expect(useUiStore.getState().apiKeyDialogOpen).toBe(false)
+    useUiStore.getState().setApiKeyDialogOpen(true)
+    expect(useUiStore.getState().apiKeyDialogOpen).toBe(true)
+    useUiStore.getState().setApiKeyDialogOpen(false)
+    expect(useUiStore.getState().apiKeyDialogOpen).toBe(false)
   })
 })
 

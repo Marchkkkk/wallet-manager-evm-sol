@@ -13,6 +13,12 @@ export interface UiState {
   disabledChains: Set<string>
   /** Free-text filter for the token list. */
   tokenSearch: string
+  /**
+   * Whether the API-key dialog is currently force-open from a settings entry
+   * point (gear icon). The dialog ALSO auto-opens when the Moralis key is
+   * empty — this flag only tracks user-driven opens for editing.
+   */
+  apiKeyDialogOpen: boolean
 }
 
 export interface UiActions {
@@ -26,6 +32,8 @@ export interface UiActions {
   /** Disable every known chain. Caller supplies the full slug list. */
   deselectAllChains: (allSlugs: string[]) => void
   setTokenSearch: (q: string) => void
+  /** Imperatively show / hide the API-key dialog. */
+  setApiKeyDialogOpen: (open: boolean) => void
 }
 
 export const useUiStore = create<UiState & UiActions>((set) => ({
@@ -35,12 +43,14 @@ export const useUiStore = create<UiState & UiActions>((set) => ({
   selectedTokenKey: null,
   disabledChains: new Set<string>(),
   tokenSearch: '',
+  apiKeyDialogOpen: false,
 
   // --- actions ---
   setSortBy: (sortBy) => set({ sortBy }),
   setHideZeroBalances: (hideZeroBalances) => set({ hideZeroBalances }),
   selectToken: (selectedTokenKey) => set({ selectedTokenKey }),
   setTokenSearch: (tokenSearch) => set({ tokenSearch }),
+  setApiKeyDialogOpen: (apiKeyDialogOpen) => set({ apiKeyDialogOpen }),
 
   toggleChain: (slug) =>
     set((state) => {
