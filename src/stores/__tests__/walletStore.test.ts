@@ -11,24 +11,44 @@ const STORAGE_KEY = 'evm-wallet-manager:v1'
 
 beforeEach(() => {
   localStorage.clear()
-  useWalletStore.setState({ apiKey: '', wallets: [] })
+  useWalletStore.setState({ apiKey: '', alchemyApiKey: '', wallets: [] })
 })
 
 describe('walletStore — initial state', () => {
-  it('starts with empty apiKey and no wallets', () => {
+  it('starts with empty apiKey, empty alchemyApiKey, and no wallets', () => {
     const s = useWalletStore.getState()
     expect(s.apiKey).toBe('')
+    expect(s.alchemyApiKey).toBe('')
     expect(s.wallets).toEqual([])
   })
 })
 
 describe('walletStore — apiKey lifecycle', () => {
-  it('setApiKey / clearApiKey roundtrip', () => {
+  it('setApiKey / clearApiKey roundtrip (moralis key)', () => {
     useWalletStore.getState().setApiKey('moralis-key-xyz')
     expect(useWalletStore.getState().apiKey).toBe('moralis-key-xyz')
 
     useWalletStore.getState().clearApiKey()
     expect(useWalletStore.getState().apiKey).toBe('')
+  })
+
+  it('setAlchemyApiKey / clearAlchemyApiKey roundtrip', () => {
+    useWalletStore.getState().setAlchemyApiKey('alchemy-key-abc')
+    expect(useWalletStore.getState().alchemyApiKey).toBe('alchemy-key-abc')
+
+    useWalletStore.getState().clearAlchemyApiKey()
+    expect(useWalletStore.getState().alchemyApiKey).toBe('')
+  })
+
+  it('moralis and alchemy keys are independent', () => {
+    useWalletStore.getState().setApiKey('moralis-only')
+    useWalletStore.getState().setAlchemyApiKey('alchemy-only')
+    expect(useWalletStore.getState().apiKey).toBe('moralis-only')
+    expect(useWalletStore.getState().alchemyApiKey).toBe('alchemy-only')
+
+    useWalletStore.getState().clearApiKey()
+    expect(useWalletStore.getState().apiKey).toBe('')
+    expect(useWalletStore.getState().alchemyApiKey).toBe('alchemy-only')
   })
 })
 
@@ -142,8 +162,9 @@ describe('walletStore — updateWallet', () => {
 })
 
 describe('walletStore — persistence + rehydrate', () => {
-  it('writes only apiKey and {address,label} into localStorage', () => {
-    useWalletStore.getState().setApiKey('persist-me')
+  it('writes apiKey, alchemyApiKey, and {address,label} into localStorage', () => {
+    useWalletStore.getState().setApiKey('persist-moralis')
+    useWalletStore.getState().setAlchemyApiKey('persist-alchemy')
     useWalletStore.getState().addWallets(VITALIK)
     // make sure transient fields are non-default so we can prove they are stripped
     useWalletStore.getState().updateWallet(VITALIK, {
@@ -156,11 +177,16 @@ describe('walletStore — persistence + rehydrate', () => {
     const raw = localStorage.getItem(STORAGE_KEY)
     expect(raw).not.toBeNull()
     const parsed = JSON.parse(raw ?? '{}') as {
-      state: { apiKey: string; wallets: { address: string; label?: string }[] }
+      state: {
+        apiKey: string
+        alchemyApiKey: string
+        wallets: { address: string; label?: string }[]
+      }
       version: number
     }
-    expect(parsed.version).toBe(1)
-    expect(parsed.state.apiKey).toBe('persist-me')
+    expect(parsed.version).toBe(2)
+    expect(parsed.state.apiKey).toBe('persist-moralis')
+    expect(parsed.state.alchemyApiKey).toBe('persist-alchemy')
     expect(parsed.state.wallets).toHaveLength(1)
     expect(parsed.state.wallets[0]?.address).toBe(VITALIK)
     // none of these transient fields should be present in storage
@@ -172,11 +198,12 @@ describe('walletStore — persistence + rehydrate', () => {
     expect(persistedWallet.error).toBeUndefined()
   })
 
-  it('resets transient fields to defaults on rehydrate', async () => {
+  it('resets transient fields to defaults on rehydrate (and migrates v1 → v2)', async () => {
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
         state: {
+          // v1 shape: NO alchemyApiKey field on purpose.
           apiKey: 'key123',
           wallets: [{ address: VITALIK }, { address: ADDR_B, label: 'work' }],
         },
@@ -188,6 +215,8 @@ describe('walletStore — persistence + rehydrate', () => {
 
     const s = useWalletStore.getState()
     expect(s.apiKey).toBe('key123')
+    // v1 → v2 migration: missing alchemyApiKey becomes ''
+    expect(s.alchemyApiKey).toBe('')
     expect(s.wallets).toHaveLength(2)
 
     const [w0, w1] = s.wallets
@@ -205,5 +234,39 @@ describe('walletStore — persistence + rehydrate', () => {
     expect(w1?.data).toBeNull()
     expect(w1?.totalUsd).toBe(0)
     expect(w1?.retryNonce).toBe(0)
+  })
+
+  it('migrate: a v1 payload missing alchemyApiKey rehydrates with alchemyApiKey === ""', async () => {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        state: { apiKey: 'just-moralis', wallets: [] },
+        version: 1,
+      }),
+    )
+
+    await useWalletStore.persist.rehydrate()
+    const s = useWalletStore.getState()
+    expect(s.apiKey).toBe('just-moralis')
+    expect(s.alchemyApiKey).toBe('')
+  })
+
+  it('migrate: a v1 payload preserves a pre-existing alchemyApiKey if one was somehow set', async () => {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        state: {
+          apiKey: 'moralis-key',
+          alchemyApiKey: 'inherited-alchemy',
+          wallets: [],
+        },
+        version: 1,
+      }),
+    )
+
+    await useWalletStore.persist.rehydrate()
+    const s = useWalletStore.getState()
+    expect(s.apiKey).toBe('moralis-key')
+    expect(s.alchemyApiKey).toBe('inherited-alchemy')
   })
 })

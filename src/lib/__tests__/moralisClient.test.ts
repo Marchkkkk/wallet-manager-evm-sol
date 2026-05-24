@@ -15,7 +15,7 @@ import {
   mapToken,
   MoralisError,
 } from '@/lib/moralisClient'
-import { CHAINS, NATIVE_TOKEN_SENTINEL } from '@/lib/chains'
+import { MORALIS_CHAINS, NATIVE_TOKEN_SENTINEL } from '@/lib/chains'
 import { makeHandlers } from '@/test/handlers'
 import type { Address, MoralisToken, MoralisTokensResponse } from '@/types'
 
@@ -306,7 +306,10 @@ describe('fetchWalletAllChains', () => {
       apiKey: TEST_API_KEY,
     })
 
-    expect(result).toHaveLength(CHAINS.length)
+    // fetchWalletAllChains is scoped to MORALIS_CHAINS only (Alchemy chains
+    // like ZKsync Era are served by a different client).
+    expect(result).toHaveLength(MORALIS_CHAINS.length)
+    expect(result.map((n) => n.chainSlug)).not.toContain('zksync-era')
 
     const eth = result.find((n) => n.chainSlug === 'eth')
     expect(eth).toBeDefined()

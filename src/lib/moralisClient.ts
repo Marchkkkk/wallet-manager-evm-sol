@@ -19,7 +19,7 @@ import type {
   TokenBalance,
 } from '@/types'
 import type { ChainSlug } from '@/lib/chains'
-import { CHAINS, NATIVE_TOKEN_SENTINEL } from '@/lib/chains'
+import { MORALIS_CHAINS, NATIVE_TOKEN_SENTINEL } from '@/lib/chains'
 
 export const MORALIS_BASE = 'https://deep-index.moralis.io/api/v2.2'
 
@@ -150,8 +150,9 @@ export async function fetchWalletTokensOnChain(args: {
 }
 
 /**
- * Fetch token balances across ALL supported chains in parallel, gated by the
- * shared `moralisLimit(5)`.
+ * Fetch token balances across all MORALIS-provider chains in parallel, gated
+ * by the shared `moralisLimit(5)`. Alchemy-only chains (e.g. ZKsync Era) are
+ * NOT included here — see `fetchAlchemyAllChains` / `fetchWalletPortfolio`.
  *
  * Per-chain failures are SWALLOWED and `console.warn`'d; the chain entry
  * becomes `{ ..., tokens: [], totalUsd: 0 }`. The only condition that throws
@@ -168,7 +169,7 @@ export async function fetchWalletAllChains(args: {
     throw new MoralisError('API key required', 401, null)
   }
 
-  const tasks = CHAINS.map((chain) =>
+  const tasks = MORALIS_CHAINS.map((chain) =>
     moralisLimit(async (): Promise<NetworkData> => {
       try {
         const raw = await fetchWalletTokensOnChain({

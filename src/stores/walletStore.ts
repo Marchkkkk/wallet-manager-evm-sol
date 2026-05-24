@@ -4,18 +4,25 @@ import type { Address, Wallet } from '@/types'
 import { dedupeAndValidate, parseBulkAddresses } from '@/lib/address'
 
 /**
- * Persistent state slice. ONLY `apiKey` and the slim
- * `{ address, label }` projection of `wallets` are written to localStorage —
- * see `partialize` below. Everything else is transient and reset on rehydrate.
+ * Persistent state slice. ONLY `apiKey` (Moralis), `alchemyApiKey` (Alchemy),
+ * and the slim `{ address, label }` projection of `wallets` are written to
+ * localStorage — see `partialize` below. Everything else is transient and
+ * reset on rehydrate.
  */
 export interface WalletState {
+  /** Moralis Web3 Data API key (covers 20 chains). */
   apiKey: string
+  /** Alchemy Portfolio API key (covers ZKsync Era / future Alchemy-only chains). */
+  alchemyApiKey: string
   wallets: Wallet[]
 }
 
 export interface WalletActions {
   setApiKey: (key: string) => void
   clearApiKey: () => void
+
+  setAlchemyApiKey: (key: string) => void
+  clearAlchemyApiKey: () => void
 
   /**
    * Parse free-form input (comma/whitespace/newline separated), validate,
@@ -46,10 +53,12 @@ interface PersistedWallet {
 /** Shape of `partialize(state)` — what gets serialized. */
 interface PersistedWalletState {
   apiKey: string
+  alchemyApiKey: string
   wallets: PersistedWallet[]
 }
 
 const STORAGE_KEY = 'evm-wallet-manager:v1'
+const STORAGE_VERSION = 2
 
 /** Factory for a fresh wallet entry — every transient field set to its zero value. */
 const createFreshWallet = (address: Address, label?: string): Wallet => ({
@@ -62,14 +71,43 @@ const createFreshWallet = (address: Address, label?: string): Wallet => ({
   retryNonce: 0,
 })
 
+/**
+ * v1 → v2 migration: introduces the `alchemyApiKey` field. Any pre-existing
+ * persisted shape (or unexpected shape) is normalized into the v2 contract
+ * with `alchemyApiKey: ''`.
+ */
+function migrate(
+  persisted: unknown,
+  _version: number,
+): PersistedWalletState {
+  if (persisted !== null && typeof persisted === 'object') {
+    const ps = persisted as Partial<PersistedWalletState> & {
+      wallets?: unknown
+    }
+    return {
+      apiKey: typeof ps.apiKey === 'string' ? ps.apiKey : '',
+      alchemyApiKey:
+        typeof ps.alchemyApiKey === 'string' ? ps.alchemyApiKey : '',
+      wallets: Array.isArray(ps.wallets)
+        ? (ps.wallets as PersistedWallet[])
+        : [],
+    }
+  }
+  return { apiKey: '', alchemyApiKey: '', wallets: [] }
+}
+
 export const useWalletStore = create<WalletStore>()(
   persist(
     (set) => ({
       apiKey: '',
+      alchemyApiKey: '',
       wallets: [],
 
       setApiKey: (key) => set({ apiKey: key }),
       clearApiKey: () => set({ apiKey: '' }),
+
+      setAlchemyApiKey: (key) => set({ alchemyApiKey: key }),
+      clearAlchemyApiKey: () => set({ alchemyApiKey: '' }),
 
       addWallets: (input) => {
         const tokens = parseBulkAddresses(input)
@@ -144,15 +182,17 @@ export const useWalletStore = create<WalletStore>()(
     }),
     {
       name: STORAGE_KEY,
-      version: 1,
+      version: STORAGE_VERSION,
       storage: createJSONStorage<PersistedWalletState>(() => localStorage),
       partialize: (state): PersistedWalletState => ({
         apiKey: state.apiKey,
+        alchemyApiKey: state.alchemyApiKey,
         wallets: state.wallets.map((w) => ({
           address: w.address,
           label: w.label,
         })),
       }),
+      migrate,
       /**
        * After persisted JSON is shallow-merged into the live store, the
        * wallets carry ONLY `{ address, label }` (per `partialize`). We rebuild
