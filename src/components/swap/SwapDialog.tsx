@@ -2,6 +2,7 @@ import * as React from 'react'
 import { Info } from 'lucide-react'
 
 import type { Wallet } from '@/types'
+import type { ZeroExQuoteResponse } from '@/lib/swapClient'
 import { useWalletStore } from '@/stores/walletStore'
 import { useUiStore } from '@/stores/uiStore'
 
@@ -15,6 +16,7 @@ import {
 import { Button } from '@/components/ui/button'
 
 import { SwapForm, type SwapDraft } from '@/components/swap/SwapForm'
+import { SwapPreview } from '@/components/swap/SwapPreview'
 
 export interface SwapDialogProps {
   /** The signer wallet. MUST satisfy `wallet.canSign === true`. */
@@ -24,20 +26,28 @@ export interface SwapDialogProps {
 }
 
 type Step = 'form' | 'preview' | 'status'
+type StatusMode = 'approve' | 'swap'
 
 /**
  * Controlled three-step dialog for the 0x swap flow.
  *
  * Step machine:
  *   - `form`    → draft inputs ({@link SwapForm})
- *   - `preview` → quote, rate, approval gate (wired in commit 12)
+ *   - `preview` → quote, rate, approval gate ({@link SwapPreview})
  *   - `status`  → approve + swap broadcast (wired in commit 13)
  *
+ * Quote handoff:
+ *   When {@link SwapPreview} surfaces a usable quote and the user clicks
+ *   "Approve" or "Swap", we lift the quote into this component and pin the
+ *   `statusMode` so commit 13's `SwapStatus` knows whether to run the
+ *   approve-then-requote-then-swap sequence (`approve`) or jump straight to
+ *   the swap broadcast (`swap`).
+ *
  * 0x API key gating:
- *   The dialog auto-detects an empty `zeroExApiKey` and replaces the form
- *   with an inline banner that links to the API-key dialog. We do NOT gate
- *   the *Swap button* on the WalletCard — users discovering the feature get
- *   a clear "you need this key" message instead of a hidden control.
+ *   Empty `zeroExApiKey` replaces the form with an inline banner that links
+ *   to the API-key dialog. The *Swap button* on the WalletCard is NOT gated
+ *   — users discovering the feature get a clear "you need this key" message
+ *   instead of a hidden control.
  */
 export function SwapDialog({
   wallet,
@@ -49,6 +59,8 @@ export function SwapDialog({
 
   const [step, setStep] = React.useState<Step>('form')
   const [draft, setDraft] = React.useState<SwapDraft | null>(null)
+  const [quote, setQuote] = React.useState<ZeroExQuoteResponse | null>(null)
+  const [statusMode, setStatusMode] = React.useState<StatusMode>('swap')
 
   // Reset internal machine on each fresh open. Mirrors SendDialog.
   const prevOpenRef = React.useRef<boolean>(open)
@@ -56,6 +68,8 @@ export function SwapDialog({
     if (open && !prevOpenRef.current) {
       setStep('form')
       setDraft(null)
+      setQuote(null)
+      setStatusMode('swap')
     }
     prevOpenRef.current = open
   }, [open])
@@ -108,13 +122,29 @@ export function SwapDialog({
               />
             )}
             {step === 'preview' && draft !== null && (
-              <div className="text-sm text-muted-foreground">
-                Preview step is wired in commit 12.
-              </div>
+              <SwapPreview
+                wallet={wallet}
+                draft={draft}
+                onBack={() => {
+                  setStep('form')
+                }}
+                onApprove={(q) => {
+                  setQuote(q)
+                  setStatusMode('approve')
+                  setStep('status')
+                }}
+                onSwap={(q) => {
+                  setQuote(q)
+                  setStatusMode('swap')
+                  setStep('status')
+                }}
+              />
             )}
-            {step === 'status' && draft !== null && (
+            {step === 'status' && draft !== null && quote !== null && (
               <div className="text-sm text-muted-foreground">
-                Status step is wired in commit 13.
+                {/* SwapStatus is wired in commit 13. The placeholder echoes
+                    the chosen mode so QA can verify the handoff in commit 12. */}
+                Status step ({statusMode}) is wired in commit 13.
               </div>
             )}
           </>
