@@ -29,7 +29,7 @@ export function LeftPanel(): React.ReactElement {
         <h2 className="text-lg font-semibold tracking-tight">Wallets</h2>
       </header>
 
-      <div className="flex-1 min-h-0 overflow-hidden px-4 py-3">
+      <div className="flex flex-1 min-h-0 flex-col overflow-hidden px-4 py-3">
         <WalletList />
       </div>
 
