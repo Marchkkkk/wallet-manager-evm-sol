@@ -22,7 +22,7 @@ const ADDR_B = '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359'
 
 beforeEach(() => {
   localStorage.clear()
-  useWalletStore.setState({ apiKey: '', alchemyApiKey: '', wallets: [] })
+  useWalletStore.setState({ apiKey: '', wallets: [] })
   vi.clearAllMocks()
 })
 

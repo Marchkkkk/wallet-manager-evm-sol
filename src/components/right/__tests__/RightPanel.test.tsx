@@ -83,7 +83,7 @@ beforeAll(() => {
 })
 
 beforeEach(() => {
-  useWalletStore.setState({ apiKey: '', alchemyApiKey: '', wallets: [] })
+  useWalletStore.setState({ apiKey: '', wallets: [] })
   useUiStore.setState({
     sortBy: UI_INITIAL.sortBy,
     hideZeroBalances: UI_INITIAL.hideZeroBalances,

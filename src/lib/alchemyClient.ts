@@ -1,26 +1,41 @@
 /**
  * Alchemy Portfolio API REST client.
  *
- * Used for chains that Moralis does NOT serve — currently only ZKsync Era.
+ * Replaces the per-chain Moralis fan-out: every request carries up to
+ * 3 wallet addresses × 12 networks, paginated via `pageKey`. Each call costs
+ * a flat 360 CU regardless of the (address × network) cartesian size.
+ *
  * Endpoint:
  *   POST https://api.g.alchemy.com/data/v1/{API_KEY}/assets/tokens/by-address
  *
- * Auth: the API key is embedded in the URL path; there is no header auth.
- * CORS: confirmed `*` on this endpoint. Error responses on auth failure
- *       (403) come back as PLAIN TEXT, e.g. "Origin ... is not on whitelist.";
- *       4xx responses are usually JSON `{"error":{"message":"..."}}`.
- * Pagination: `data.pageKey` cursor; resend in the request body as `pageKey`.
+ * Auth: the API key is embedded in the URL path; no header auth, and the
+ *       value is enforced against an origin allowlist on the Alchemy dashboard.
+ * CORS: confirmed `*` on this endpoint. 4xx responses are typically JSON
+ *       `{"error":{"message":"..."}}`, but **403 comes back as plain text**
+ *       (`"Origin ... is not on whitelist."`). Parse both shapes defensively.
+ * Pagination: single global `data.pageKey`; resend in the next body as `pageKey`.
  */
 
 import pLimit from 'p-limit'
 
 import type { Address, NetworkData, TokenBalance } from '@/types'
-import type { Chain } from '@/lib/chains'
-import { ALCHEMY_CHAINS, NATIVE_TOKEN_SENTINEL } from '@/lib/chains'
+import type { AlchemyNetwork, Chain } from '@/lib/chains'
+import {
+  ALCHEMY_NETWORKS,
+  CHAINS,
+  NATIVE_TOKEN_SENTINEL,
+  chainByAlchemyNetwork,
+} from '@/lib/chains'
 
 export const ALCHEMY_BASE = 'https://api.g.alchemy.com/data/v1'
 
-/** Concurrency limiter for Alchemy calls — kept separate from Moralis. */
+/** Max wallet addresses per single Portfolio API request (server cap = 3). */
+export const ADDRESSES_PER_BATCH = 3
+
+/** Safety cap on the pageKey pagination loop per batch. */
+const MAX_PAGES = 20
+
+/** Concurrency limiter for Alchemy batched calls. */
 export const alchemyLimit = pLimit(3)
 
 export class AlchemyError extends Error {
@@ -55,30 +70,29 @@ interface AlchemyTokenMetadata {
 }
 
 export interface AlchemyToken {
+  /** Wallet address echoed back by the API. */
   address: string
+  /** Alchemy network slug for the chain this entry belongs to. */
   network: string
   /** `null` when the entry represents the chain's native token. */
   tokenAddress: string | null
-  /** Hex wei (e.g. `'0x2b75c5dc15a282'`). */
+  /** Hex wei balance (e.g. `'0x2b75c5dc15a282'`). */
   tokenBalance: string | null
   tokenMetadata?: AlchemyTokenMetadata | null
   tokenPrices?: AlchemyTokenPrice[] | null
   error: string | null
 }
 
-interface AlchemyResponseData {
-  tokens: AlchemyToken[]
-  /** Optional cursor. Absent on the last page. */
-  pageKey?: string
-}
-
-interface AlchemyResponse {
-  data: AlchemyResponseData
+export interface AlchemyPortfolioResponse {
+  data: {
+    tokens: AlchemyToken[]
+    pageKey: string | null
+  }
 }
 
 // ---- Internal helpers ------------------------------------------------------
 
-/** Defensive JSON-body message extraction. Tolerates wrapping shapes. */
+/** Defensive JSON-body message extraction. Tolerates several wrapper shapes. */
 function extractAlchemyMessage(body: unknown): string | undefined {
   if (body !== null && typeof body === 'object' && 'error' in body) {
     const err = (body as { error: unknown }).error
@@ -126,7 +140,23 @@ function hexToDec(hex: string | null | undefined): string | null {
   }
 }
 
-// ---- Public API ------------------------------------------------------------
+/** Build an empty NetworkData entry for `chain`. */
+function emptyNetworkData(chain: Chain): NetworkData {
+  return {
+    chainSlug: chain.slug,
+    chainName: chain.name,
+    chainHex: chain.hex,
+    tokens: [],
+    totalUsd: 0,
+  }
+}
+
+/** Build the canonical 12-entry per-wallet skeleton (one NetworkData per chain). */
+function buildEmptyNetworkSkeleton(): NetworkData[] {
+  return CHAINS.map((c) => emptyNetworkData(c))
+}
+
+// ---- Public mapping --------------------------------------------------------
 
 /**
  * Map a raw `AlchemyToken` into the app's normalized `TokenBalance`.
@@ -178,136 +208,191 @@ export function mapAlchemyToken(t: AlchemyToken): TokenBalance | null {
   }
 }
 
+// ---- Low-level POST --------------------------------------------------------
+
 /**
- * Fetch ALL token balances (native + ERC-20) for `address` on a single
- * Alchemy chain. Follows `pageKey` pagination defensively (capped at 10
- * pages). Throws `AlchemyError` on non-2xx. Honors `AbortSignal` end-to-end.
+ * Single Portfolio API POST. Used internally — call `fetchPortfolioForWallets`
+ * for the high-level multi-wallet + auto-paginated wrapper.
  */
-export async function fetchAlchemyTokens(args: {
-  address: Address
-  chain: Chain
+async function postPortfolio(args: {
+  addresses: Address[]
+  networks: AlchemyNetwork[]
   apiKey: string
+  pageKey?: string
   signal?: AbortSignal
-}): Promise<AlchemyToken[]> {
-  const { address, chain, apiKey, signal } = args
-  if (chain.provider !== 'alchemy' || !chain.alchemyNetwork) {
+}): Promise<AlchemyPortfolioResponse> {
+  const { addresses, networks, apiKey, pageKey, signal } = args
+  const url = `${ALCHEMY_BASE}/${encodeURIComponent(apiKey)}/assets/tokens/by-address`
+
+  const body: Record<string, unknown> = {
+    addresses: addresses.map((address) => ({ address, networks })),
+    withMetadata: true,
+    withPrices: true,
+    includeNativeTokens: true,
+    includeErc20Tokens: true,
+  }
+  if (pageKey) body.pageKey = pageKey
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(body),
+    signal,
+  })
+
+  if (!res.ok) {
+    // 403 returns plain text ("Origin ... is not on whitelist."), most other
+    // 4xx come back as JSON. Probe both.
+    const text = await res.text().catch(() => '')
+    let parsed: unknown
+    let message: string | undefined
+    try {
+      parsed = text === '' ? null : (JSON.parse(text) as unknown)
+      message = extractAlchemyMessage(parsed)
+    } catch {
+      parsed = text
+      if (text.trim() !== '') message = text
+    }
     throw new AlchemyError(
-      `Chain '${chain.slug}' is not an alchemy-provider chain`,
-      0,
-      null,
+      message ?? `HTTP ${res.status}`,
+      res.status,
+      parsed,
     )
   }
 
-  const url = `${ALCHEMY_BASE}/${encodeURIComponent(apiKey)}/assets/tokens/by-address`
-  const all: AlchemyToken[] = []
-  const MAX_PAGES = 10
-  let pageKey: string | undefined
+  const data = (await res.json()) as Partial<AlchemyPortfolioResponse>
+  const tokens = Array.isArray(data.data?.tokens) ? data.data.tokens : []
+  const pageKeyOut = data.data?.pageKey ?? null
+  return { data: { tokens, pageKey: pageKeyOut } }
+}
 
-  for (let page = 0; page < MAX_PAGES; page++) {
-    const body: Record<string, unknown> = {
-      addresses: [{ address, networks: [chain.alchemyNetwork] }],
-      withMetadata: true,
-      withPrices: true,
-      includeNativeTokens: true,
-      includeErc20Tokens: true,
-    }
-    if (pageKey) body.pageKey = pageKey
+// ---- High-level orchestrator -----------------------------------------------
 
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify(body),
-      signal,
-    })
-
-    if (!res.ok) {
-      // 403 returns plain text ("Origin ... is not on whitelist."), the
-      // rest of 4xx are usually JSON. Probe both.
-      const text = await res.text().catch(() => '')
-      let parsed: unknown
-      let message: string | undefined
-      try {
-        parsed = text === '' ? null : (JSON.parse(text) as unknown)
-        message = extractAlchemyMessage(parsed)
-      } catch {
-        parsed = text
-        if (text.trim() !== '') message = text
-      }
-      throw new AlchemyError(
-        message ?? `HTTP ${res.status}`,
-        res.status,
-        parsed,
-      )
-    }
-
-    const data = (await res.json()) as AlchemyResponse
-    if (data.data && Array.isArray(data.data.tokens)) {
-      all.push(...data.data.tokens)
-    }
-    const nextKey = data.data?.pageKey
-    if (!nextKey) break
-    pageKey = nextKey
+/** Chunk an array into fixed-size groups. */
+function chunk<T>(arr: readonly T[], size: number): T[][] {
+  const out: T[][] = []
+  for (let i = 0; i < arr.length; i += size) {
+    out.push(arr.slice(i, i + size))
   }
-
-  return all
+  return out
 }
 
 /**
- * Fan out to every Alchemy-provider chain in parallel, gated by
- * `alchemyLimit(3)`. Per-chain failures are SWALLOWED and `console.warn`'d;
- * the chain entry becomes `{ ..., tokens: [], totalUsd: 0 }`. Throws only
- * when `apiKey` is empty / whitespace-only (401-like `AlchemyError`).
+ * Fetch ALL tokens (native + ERC-20) for `addresses` across every Alchemy
+ * network in {@link ALCHEMY_NETWORKS}.
+ *
+ * Strategy:
+ *   - Chunk `addresses` into groups of {@link ADDRESSES_PER_BATCH}.
+ *   - For each chunk: one POST carrying the full network list, paginated to
+ *     exhaustion via `pageKey`.
+ *   - Concurrency-gated by {@link alchemyLimit} so we never blow the 25 RPS
+ *     ceiling.
+ *
+ * Per-batch failures are SWALLOWED (logged via `console.warn`); the wallets
+ * in that batch receive the canonical 12-entry empty skeleton. ONLY an auth
+ * failure (401/403) is allowed to propagate — those are user-actionable.
+ *
+ * Returns a `Map<lowercase-address, NetworkData[]>` covering every input
+ * address. Each address always maps to a 12-entry array, in `CHAINS` order,
+ * with `{ tokens: [], totalUsd: 0 }` for chains that returned nothing.
+ *
+ * Throws `AlchemyError` immediately when `apiKey` is empty / whitespace,
+ * without making any network call.
  */
-export async function fetchAlchemyAllChains(args: {
-  address: Address
+export async function fetchPortfolioForWallets(args: {
+  addresses: Address[]
   apiKey: string
   signal?: AbortSignal
-}): Promise<NetworkData[]> {
-  const { address, apiKey, signal } = args
+}): Promise<Map<string, NetworkData[]>> {
+  const { addresses, apiKey, signal } = args
 
   if (!apiKey || apiKey.trim() === '') {
     throw new AlchemyError('API key required', 401, null)
   }
 
-  const tasks = ALCHEMY_CHAINS.map((chain) =>
-    alchemyLimit(async (): Promise<NetworkData> => {
+  const out = new Map<string, NetworkData[]>()
+  if (addresses.length === 0) return out
+
+  // Pre-populate every requested address with the 12-chain skeleton so the
+  // caller never has to handle missing keys.
+  for (const addr of addresses) {
+    out.set(addr.toLowerCase(), buildEmptyNetworkSkeleton())
+  }
+
+  const networks = ALCHEMY_NETWORKS as unknown as AlchemyNetwork[]
+  const batches = chunk(addresses, ADDRESSES_PER_BATCH)
+  let authError: AlchemyError | null = null
+
+  const tasks = batches.map((batch) =>
+    alchemyLimit(async (): Promise<void> => {
+      // If an earlier batch already failed with an auth error, skip — we're
+      // about to re-throw it anyway.
+      if (authError) return
+
+      const collected: AlchemyToken[] = []
+      let pageKey: string | undefined
+
       try {
-        const raw = await fetchAlchemyTokens({
-          address,
-          chain,
-          apiKey,
-          signal,
-        })
-        const tokens: TokenBalance[] = []
-        for (const t of raw) {
-          const mapped = mapAlchemyToken(t)
-          if (mapped) tokens.push(mapped)
-        }
-        const totalUsd = tokens.reduce((acc, t) => acc + t.usdValue, 0)
-        return {
-          chainSlug: chain.slug,
-          chainName: chain.name,
-          chainHex: chain.hex,
-          tokens,
-          totalUsd,
+        for (let page = 0; page < MAX_PAGES; page++) {
+          const res = await postPortfolio({
+            addresses: batch,
+            networks,
+            apiKey,
+            pageKey,
+            signal,
+          })
+          collected.push(...res.data.tokens)
+          const nextKey = res.data.pageKey
+          if (!nextKey) break
+          pageKey = nextKey
         }
       } catch (err) {
-        // Never log the apiKey. Stringify the error message only.
-        const reason = err instanceof Error ? err.message : String(err)
-        console.warn(`[alchemy] ${chain.slug} failed: ${reason}`)
-        return {
-          chainSlug: chain.slug,
-          chainName: chain.name,
-          chainHex: chain.hex,
-          tokens: [],
-          totalUsd: 0,
+        if (err instanceof AlchemyError && err.isAuth) {
+          // Auth errors are user-actionable; surface to the caller.
+          authError = err
+          return
         }
+        // Per-batch failure: log and leave the affected wallets at their
+        // empty skeletons. Never log the apiKey.
+        const reason = err instanceof Error ? err.message : String(err)
+        const lower = batch.map((a) => a.toLowerCase()).join(',')
+        console.warn(
+          `[alchemy] batch [${lower}] failed: ${reason}`,
+        )
+        return
+      }
+
+      // Successful batch: route tokens to (address, network) → NetworkData.
+      for (const t of collected) {
+        const addrLower = t.address.toLowerCase()
+        const networks = out.get(addrLower)
+        if (!networks) continue
+
+        const chain = chainByAlchemyNetwork[t.network as AlchemyNetwork]
+        if (!chain) continue
+
+        const nd = networks.find((n) => n.chainSlug === chain.slug)
+        if (!nd) continue
+
+        const mapped = mapAlchemyToken(t)
+        if (mapped !== null) nd.tokens.push(mapped)
       }
     }),
   )
 
-  return Promise.all(tasks)
+  await Promise.all(tasks)
+
+  if (authError) throw authError
+
+  // Recompute totalUsd now that all tokens have landed.
+  for (const networks of out.values()) {
+    for (const nd of networks) {
+      nd.totalUsd = nd.tokens.reduce((sum, t) => sum + t.usdValue, 0)
+    }
+  }
+
+  return out
 }

@@ -4,25 +4,20 @@ import type { Address, Wallet } from '@/types'
 import { dedupeAndValidate, parseBulkAddresses } from '@/lib/address'
 
 /**
- * Persistent state slice. ONLY `apiKey` (Moralis), `alchemyApiKey` (Alchemy),
- * and the slim `{ address, label }` projection of `wallets` are written to
- * localStorage — see `partialize` below. Everything else is transient and
- * reset on rehydrate.
+ * Persistent state slice. ONLY `apiKey` (Alchemy) and the slim
+ * `{ address, label }` projection of `wallets` are written to localStorage —
+ * see `partialize` below. Everything else is transient and reset on
+ * rehydrate.
  */
 export interface WalletState {
-  /** Moralis Web3 Data API key (covers 20 chains). */
+  /** Alchemy Portfolio API key (covers all 12 supported chains). */
   apiKey: string
-  /** Alchemy Portfolio API key (covers ZKsync Era / future Alchemy-only chains). */
-  alchemyApiKey: string
   wallets: Wallet[]
 }
 
 export interface WalletActions {
   setApiKey: (key: string) => void
   clearApiKey: () => void
-
-  setAlchemyApiKey: (key: string) => void
-  clearAlchemyApiKey: () => void
 
   /**
    * Parse free-form input (comma/whitespace/newline separated), validate,
@@ -53,12 +48,11 @@ interface PersistedWallet {
 /** Shape of `partialize(state)` — what gets serialized. */
 interface PersistedWalletState {
   apiKey: string
-  alchemyApiKey: string
   wallets: PersistedWallet[]
 }
 
 const STORAGE_KEY = 'evm-wallet-manager:v1'
-const STORAGE_VERSION = 2
+const STORAGE_VERSION = 3
 
 /** Factory for a fresh wallet entry — every transient field set to its zero value. */
 const createFreshWallet = (address: Address, label?: string): Wallet => ({
@@ -71,43 +65,71 @@ const createFreshWallet = (address: Address, label?: string): Wallet => ({
   retryNonce: 0,
 })
 
+function normalizeWallets(maybeWallets: unknown): PersistedWallet[] {
+  if (!Array.isArray(maybeWallets)) return []
+  const out: PersistedWallet[] = []
+  for (const item of maybeWallets) {
+    if (item !== null && typeof item === 'object' && 'address' in item) {
+      const w = item as { address?: unknown; label?: unknown }
+      if (typeof w.address === 'string') {
+        const entry: PersistedWallet = { address: w.address as Address }
+        if (typeof w.label === 'string') entry.label = w.label
+        out.push(entry)
+      }
+    }
+  }
+  return out
+}
+
 /**
- * v1 → v2 migration: introduces the `alchemyApiKey` field. Any pre-existing
- * persisted shape (or unexpected shape) is normalized into the v2 contract
- * with `alchemyApiKey: ''`.
+ * Migration:
+ *   - v1 (legacy): `{ apiKey: <moralis>, wallets }` — Moralis is gone.
+ *     We DROP the old key (forces the user to enter an Alchemy key) and
+ *     keep the wallets.
+ *   - v2: `{ apiKey: <moralis>, alchemyApiKey: <alchemy>, wallets }` — keep
+ *     `alchemyApiKey` as the new `apiKey`.
+ *   - v3 (current): pass through.
  */
 function migrate(
   persisted: unknown,
-  _version: number,
+  version: number,
 ): PersistedWalletState {
-  if (persisted !== null && typeof persisted === 'object') {
-    const ps = persisted as Partial<PersistedWalletState> & {
-      wallets?: unknown
-    }
+  if (persisted === null || typeof persisted !== 'object') {
+    return { apiKey: '', wallets: [] }
+  }
+  const ps = persisted as {
+    apiKey?: unknown
+    alchemyApiKey?: unknown
+    wallets?: unknown
+  }
+
+  if (version <= 1) {
+    // Pre-Alchemy era — wipe the Moralis key.
+    return { apiKey: '', wallets: normalizeWallets(ps.wallets) }
+  }
+  if (version === 2) {
+    // The Alchemy key becomes the (only) apiKey now.
     return {
-      apiKey: typeof ps.apiKey === 'string' ? ps.apiKey : '',
-      alchemyApiKey:
+      apiKey:
         typeof ps.alchemyApiKey === 'string' ? ps.alchemyApiKey : '',
-      wallets: Array.isArray(ps.wallets)
-        ? (ps.wallets as PersistedWallet[])
-        : [],
+      wallets: normalizeWallets(ps.wallets),
     }
   }
-  return { apiKey: '', alchemyApiKey: '', wallets: [] }
+  // v3+
+  return {
+    apiKey: typeof ps.apiKey === 'string' ? ps.apiKey : '',
+    wallets: normalizeWallets(ps.wallets),
+  }
 }
 
 export const useWalletStore = create<WalletStore>()(
   persist(
     (set) => ({
       apiKey: '',
-      alchemyApiKey: '',
       wallets: [],
 
       setApiKey: (key) => set({ apiKey: key }),
       clearApiKey: () => set({ apiKey: '' }),
-
-      setAlchemyApiKey: (key) => set({ alchemyApiKey: key }),
-      clearAlchemyApiKey: () => set({ alchemyApiKey: '' }),
 
       addWallets: (input) => {
         const tokens = parseBulkAddresses(input)
@@ -186,7 +208,6 @@ export const useWalletStore = create<WalletStore>()(
       storage: createJSONStorage<PersistedWalletState>(() => localStorage),
       partialize: (state): PersistedWalletState => ({
         apiKey: state.apiKey,
-        alchemyApiKey: state.alchemyApiKey,
         wallets: state.wallets.map((w) => ({
           address: w.address,
           label: w.label,

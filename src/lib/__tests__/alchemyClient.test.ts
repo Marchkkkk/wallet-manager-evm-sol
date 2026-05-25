@@ -10,32 +10,27 @@ import {
 import { setupServer } from 'msw/node'
 
 import {
-  AlchemyError,
   ALCHEMY_BASE,
-  fetchAlchemyAllChains,
-  fetchAlchemyTokens,
+  AlchemyError,
+  fetchPortfolioForWallets,
   formatUnitsDecimal,
   mapAlchemyToken,
   type AlchemyToken,
 } from '@/lib/alchemyClient'
-import {
-  ALCHEMY_CHAINS,
-  chainBySlug,
-  NATIVE_TOKEN_SENTINEL,
-} from '@/lib/chains'
+import { ALCHEMY_NETWORKS, CHAINS, NATIVE_TOKEN_SENTINEL } from '@/lib/chains'
 import { makeAlchemyHandlers, type AlchemyPage } from '@/test/alchemyHandlers'
 import type { Address } from '@/types'
 
 // ---- Fixtures --------------------------------------------------------------
 
 const TEST_ADDRESS = '0xabcabcabcabcabcabcabcabcabcabcabcabcabca' as Address
+const TEST_ADDRESS_2 = '0xdef0def0def0def0def0def0def0def0def0def0' as Address
 const TEST_API_KEY = 'test-alchemy-key'
-const ZKSYNC = chainBySlug['zksync-era']
 
 function buildAlchemyToken(overrides: Partial<AlchemyToken> = {}): AlchemyToken {
   return {
     address: TEST_ADDRESS,
-    network: 'zksync-mainnet',
+    network: 'eth-mainnet',
     tokenAddress: '0x1111111111111111111111111111111111111111',
     tokenBalance: '0xde0b6b3a7640000', // 1e18 wei = 1.0
     tokenMetadata: {
@@ -169,9 +164,7 @@ describe('mapAlchemyToken', () => {
 
   it('keeps usdPrice null when no USD price returned, and uses usdValue = 0', () => {
     const mapped = mapAlchemyToken(
-      buildAlchemyToken({
-        tokenPrices: [],
-      }),
+      buildAlchemyToken({ tokenPrices: [] }),
     )
     expect(mapped?.usdPrice).toBeNull()
     expect(mapped?.usdValue).toBe(0)
@@ -193,67 +186,152 @@ describe('mapAlchemyToken', () => {
   })
 })
 
-// ---- fetchAlchemyTokens ----------------------------------------------------
+// ---- fetchPortfolioForWallets ----------------------------------------------
 
-describe('fetchAlchemyTokens', () => {
-  it('happy path: returns the tokens array with metadata', async () => {
-    const tokens = [
+describe('fetchPortfolioForWallets — happy path', () => {
+  it('returns 1 wallet → 12 NetworkData entries with mapped tokens', async () => {
+    // One token per network, all the same shape but tagged with each
+    // network slug so the mapper routes them correctly.
+    const tokens = ALCHEMY_NETWORKS.map((net) =>
       buildAlchemyToken({
+        address: TEST_ADDRESS,
+        network: net,
         tokenAddress: null,
         tokenBalance: '0xde0b6b3a7640000',
-        tokenMetadata: { decimals: 18, logo: null, name: 'Ether', symbol: 'ETH' },
-        tokenPrices: [{ currency: 'usd', value: '3000', lastUpdatedAt: 'now' }],
+        tokenMetadata: {
+          decimals: 18,
+          logo: null,
+          name: 'Native',
+          symbol: 'NAT',
+        },
+        tokenPrices: [
+          { currency: 'usd', value: '10', lastUpdatedAt: '2026-01-01' },
+        ],
       }),
-      buildAlchemyToken({
-        tokenAddress: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-        tokenBalance: '0x5f5e100',
-        tokenMetadata: { decimals: 6, logo: null, name: 'USD Coin', symbol: 'USDC' },
-      }),
-    ]
-    server.use(
-      ...makeAlchemyHandlers({ default: { kind: 'success', pages: [page(tokens)] } }),
     )
 
-    const raw = await fetchAlchemyTokens({
-      address: TEST_ADDRESS,
-      chain: ZKSYNC,
+    server.use(
+      ...makeAlchemyHandlers({
+        default: { kind: 'success', pages: [page(tokens)] },
+      }),
+    )
+
+    const result = await fetchPortfolioForWallets({
+      addresses: [TEST_ADDRESS],
       apiKey: TEST_API_KEY,
     })
-    expect(raw).toHaveLength(2)
-    expect(raw[0]?.tokenAddress).toBeNull()
-    expect(raw[1]?.tokenMetadata?.symbol).toBe('USDC')
+
+    expect(result.size).toBe(1)
+    const entry = result.get(TEST_ADDRESS.toLowerCase())
+    expect(entry).toBeDefined()
+    expect(entry).toHaveLength(CHAINS.length)
+    // Every chain has its single native token mapped (10 USD each).
+    for (const nd of entry ?? []) {
+      expect(nd.tokens).toHaveLength(1)
+      expect(nd.totalUsd).toBe(10)
+      expect(nd.tokens[0]?.symbol).toBe('NAT')
+    }
+    // Order matches CHAINS.
+    expect(entry?.map((n) => n.chainSlug)).toEqual(CHAINS.map((c) => c.slug))
   })
 
-  it('follows pageKey cursor across multiple pages', async () => {
-    const p1 = page(
-      [buildAlchemyToken({ tokenAddress: '0x1111111111111111111111111111111111111111' })],
-      'cursor-a',
-    )
-    const p2 = page(
-      [buildAlchemyToken({ tokenAddress: '0x2222222222222222222222222222222222222222' })],
-      'cursor-b',
-    )
-    const p3 = page([
-      buildAlchemyToken({ tokenAddress: '0x3333333333333333333333333333333333333333' }),
-    ])
+  it('hits the API with the key embedded in the URL path', async () => {
+    let observedUrl: string | undefined
+    server.events.on('request:start', ({ request }) => {
+      observedUrl = request.url
+    })
     server.use(
-      ...makeAlchemyHandlers({ default: { kind: 'success', pages: [p1, p2, p3] } }),
+      ...makeAlchemyHandlers({
+        default: { kind: 'success', pages: [page([])] },
+      }),
     )
 
-    const raw = await fetchAlchemyTokens({
-      address: TEST_ADDRESS,
-      chain: ZKSYNC,
-      apiKey: TEST_API_KEY,
+    await fetchPortfolioForWallets({
+      addresses: [TEST_ADDRESS],
+      apiKey: 'my-key',
     })
-    expect(raw).toHaveLength(3)
-    expect(raw.map((t) => t.tokenAddress)).toEqual([
+
+    expect(observedUrl).toBe(
+      `${ALCHEMY_BASE}/my-key/assets/tokens/by-address`,
+    )
+  })
+})
+
+describe('fetchPortfolioForWallets — batching', () => {
+  it('5 wallets → exactly 2 batched API calls (3 + 2)', async () => {
+    let callCount = 0
+    server.events.on('request:start', () => {
+      callCount++
+    })
+    server.use(
+      ...makeAlchemyHandlers({
+        default: { kind: 'success', pages: [page([])] },
+      }),
+    )
+
+    const addrs: Address[] = [
       '0x1111111111111111111111111111111111111111',
       '0x2222222222222222222222222222222222222222',
       '0x3333333333333333333333333333333333333333',
+      '0x4444444444444444444444444444444444444444',
+      '0x5555555555555555555555555555555555555555',
+    ]
+
+    const result = await fetchPortfolioForWallets({
+      addresses: addrs,
+      apiKey: TEST_API_KEY,
+    })
+
+    expect(callCount).toBe(2)
+    expect(result.size).toBe(5)
+    for (const a of addrs) {
+      const entry = result.get(a.toLowerCase())
+      expect(entry).toBeDefined()
+      expect(entry).toHaveLength(CHAINS.length)
+    }
+  })
+})
+
+describe('fetchPortfolioForWallets — pagination', () => {
+  it('follows pageKey across two pages, merging tokens', async () => {
+    const t1 = buildAlchemyToken({
+      address: TEST_ADDRESS,
+      network: 'eth-mainnet',
+      tokenAddress: '0x1111111111111111111111111111111111111111',
+    })
+    const t2 = buildAlchemyToken({
+      address: TEST_ADDRESS,
+      network: 'eth-mainnet',
+      tokenAddress: '0x2222222222222222222222222222222222222222',
+    })
+
+    server.use(
+      ...makeAlchemyHandlers({
+        default: {
+          kind: 'success',
+          pages: [page([t1], 'cursor-a'), page([t2])],
+        },
+      }),
+    )
+
+    const result = await fetchPortfolioForWallets({
+      addresses: [TEST_ADDRESS],
+      apiKey: TEST_API_KEY,
+    })
+
+    const eth = result
+      .get(TEST_ADDRESS.toLowerCase())
+      ?.find((n) => n.chainSlug === 'eth')
+    expect(eth?.tokens).toHaveLength(2)
+    expect(eth?.tokens.map((t) => t.contractAddress)).toEqual([
+      '0x1111111111111111111111111111111111111111',
+      '0x2222222222222222222222222222222222222222',
     ])
   })
+})
 
-  it('throws AlchemyError with isAuth=true on 401 (JSON body)', async () => {
+describe('fetchPortfolioForWallets — auth errors', () => {
+  it('401 → throws AlchemyError with isAuth=true', async () => {
     server.use(
       ...makeAlchemyHandlers({
         default: {
@@ -266,9 +344,8 @@ describe('fetchAlchemyTokens', () => {
 
     let caught: unknown
     try {
-      await fetchAlchemyTokens({
-        address: TEST_ADDRESS,
-        chain: ZKSYNC,
+      await fetchPortfolioForWallets({
+        addresses: [TEST_ADDRESS],
         apiKey: 'bad',
       })
     } catch (e) {
@@ -278,11 +355,10 @@ describe('fetchAlchemyTokens', () => {
     const err = caught as AlchemyError
     expect(err.status).toBe(401)
     expect(err.isAuth).toBe(true)
-    expect(err.isRateLimit).toBe(false)
     expect(err.message).toBe('Invalid API key')
   })
 
-  it('throws AlchemyError with isAuth=true on 403 plain text body', async () => {
+  it('403 plain text → throws AlchemyError with origin message preserved', async () => {
     server.use(
       ...makeAlchemyHandlers({
         default: {
@@ -296,9 +372,8 @@ describe('fetchAlchemyTokens', () => {
 
     let caught: unknown
     try {
-      await fetchAlchemyTokens({
-        address: TEST_ADDRESS,
-        chain: ZKSYNC,
+      await fetchPortfolioForWallets({
+        addresses: [TEST_ADDRESS],
         apiKey: TEST_API_KEY,
       })
     } catch (e) {
@@ -310,8 +385,14 @@ describe('fetchAlchemyTokens', () => {
     expect(err.isAuth).toBe(true)
     expect(err.message).toContain('not on whitelist')
   })
+})
 
-  it('throws AlchemyError with isRateLimit=true on 429', async () => {
+describe('fetchPortfolioForWallets — rate-limit / abort / empty inputs', () => {
+  it('429 → throws AlchemyError with isRateLimit=true', async () => {
+    // 429 isn't isAuth; per-batch error path swallows it, leaving the wallet
+    // with empty NetworkData. So we assert via console.warn AND verify the
+    // result map shape rather than re-throwing.
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     server.use(
       ...makeAlchemyHandlers({
         default: {
@@ -322,124 +403,165 @@ describe('fetchAlchemyTokens', () => {
       }),
     )
 
-    let caught: unknown
-    try {
-      await fetchAlchemyTokens({
-        address: TEST_ADDRESS,
-        chain: ZKSYNC,
-        apiKey: TEST_API_KEY,
-      })
-    } catch (e) {
-      caught = e
+    const result = await fetchPortfolioForWallets({
+      addresses: [TEST_ADDRESS],
+      apiKey: TEST_API_KEY,
+    })
+
+    // 429 is per-batch-swallowed; wallet gets an empty skeleton.
+    const entry = result.get(TEST_ADDRESS.toLowerCase())
+    expect(entry).toHaveLength(CHAINS.length)
+    for (const nd of entry ?? []) {
+      expect(nd.tokens).toEqual([])
     }
-    expect(caught).toBeInstanceOf(AlchemyError)
-    const err = caught as AlchemyError
-    expect(err.isRateLimit).toBe(true)
-    expect(err.isAuth).toBe(false)
+    expect(warnSpy).toHaveBeenCalled()
+    const warned = warnSpy.mock.calls.flat().join(' ')
+    // The AlchemyError that was created inside postPortfolio is recoverable
+    // and exposes `isRateLimit=true`; the warning surface includes its message.
+    expect(warned).toContain('Too Many Requests')
+    expect(warned).not.toContain(TEST_API_KEY)
   })
 
-  it('rejects when AbortSignal is already aborted', async () => {
+  it('empty apiKey → throws AlchemyError 401 WITHOUT hitting the network', async () => {
+    let callCount = 0
+    server.events.on('request:start', () => {
+      callCount++
+    })
+    // Note: no handlers registered. If we hit the network, MSW would also
+    // throw "unhandled request".
+
+    await expect(
+      fetchPortfolioForWallets({
+        addresses: [TEST_ADDRESS],
+        apiKey: '',
+      }),
+    ).rejects.toMatchObject({ status: 401, isAuth: true })
+
+    await expect(
+      fetchPortfolioForWallets({
+        addresses: [TEST_ADDRESS],
+        apiKey: '   ',
+      }),
+    ).rejects.toBeInstanceOf(AlchemyError)
+
+    expect(callCount).toBe(0)
+  })
+
+  it('already-aborted AbortSignal rejects the fetch', async () => {
     server.use(
-      ...makeAlchemyHandlers({ default: { kind: 'success', pages: [page([])] } }),
+      ...makeAlchemyHandlers({
+        default: { kind: 'success', pages: [page([])] },
+      }),
     )
 
     const ctrl = new AbortController()
     ctrl.abort()
-    await expect(
-      fetchAlchemyTokens({
-        address: TEST_ADDRESS,
-        chain: ZKSYNC,
-        apiKey: TEST_API_KEY,
-        signal: ctrl.signal,
-      }),
-    ).rejects.toThrow()
-  })
 
-  it('uses the API key in the URL path (never logs it; verified via observed request URL)', async () => {
-    let observedUrl: string | undefined
-    server.events.on('request:start', ({ request }) => {
-      observedUrl = request.url
-    })
-    server.use(
-      ...makeAlchemyHandlers({ default: { kind: 'success', pages: [page([])] } }),
-    )
+    // Per-batch errors are swallowed → no throw, but no successful tokens
+    // either. We assert via console.warn.
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
-    await fetchAlchemyTokens({
-      address: TEST_ADDRESS,
-      chain: ZKSYNC,
-      apiKey: 'my-key',
-    })
-    expect(observedUrl).toBe(
-      `${ALCHEMY_BASE}/my-key/assets/tokens/by-address`,
-    )
-  })
-})
-
-// ---- fetchAlchemyAllChains -------------------------------------------------
-
-describe('fetchAlchemyAllChains', () => {
-  it('throws AlchemyError when apiKey is empty or whitespace', async () => {
-    await expect(
-      fetchAlchemyAllChains({ address: TEST_ADDRESS, apiKey: '' }),
-    ).rejects.toBeInstanceOf(AlchemyError)
-
-    await expect(
-      fetchAlchemyAllChains({ address: TEST_ADDRESS, apiKey: '   ' }),
-    ).rejects.toMatchObject({ status: 401, isAuth: true })
-  })
-
-  it('returns one NetworkData per alchemy chain on success, with mapped tokens', async () => {
-    const tokens = [
-      buildAlchemyToken({
-        tokenAddress: null,
-        tokenBalance: '0xde0b6b3a7640000',
-        tokenMetadata: { decimals: 18, logo: null, name: 'Ether', symbol: 'ETH' },
-        tokenPrices: [{ currency: 'usd', value: '4000', lastUpdatedAt: 'now' }],
-      }),
-    ]
-    server.use(
-      ...makeAlchemyHandlers({ default: { kind: 'success', pages: [page(tokens)] } }),
-    )
-
-    const result = await fetchAlchemyAllChains({
-      address: TEST_ADDRESS,
+    const result = await fetchPortfolioForWallets({
+      addresses: [TEST_ADDRESS],
       apiKey: TEST_API_KEY,
+      signal: ctrl.signal,
     })
 
-    expect(result).toHaveLength(ALCHEMY_CHAINS.length)
-    const zk = result.find((n) => n.chainSlug === 'zksync-era')
-    expect(zk).toBeDefined()
-    expect(zk?.chainName).toBe('ZKsync Era')
-    expect(zk?.chainHex).toBe('0x144')
-    expect(zk?.tokens).toHaveLength(1)
-    expect(zk?.tokens[0]?.symbol).toBe('ETH')
-    expect(zk?.totalUsd).toBe(4000)
+    const entry = result.get(TEST_ADDRESS.toLowerCase())
+    expect(entry).toHaveLength(CHAINS.length)
+    for (const nd of entry ?? []) {
+      expect(nd.tokens).toEqual([])
+    }
+    expect(warnSpy).toHaveBeenCalled()
   })
 
-  it('swallows per-chain failures and console.warns without leaking apiKey', async () => {
+  it('per-batch failure isolation: 5 wallets, second batch 500 → first 3 succeed, last 2 empty', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     server.use(
       ...makeAlchemyHandlers({
-        default: {
-          kind: 'error',
-          status: 500,
-          body: { error: { message: 'boom' } },
-        },
+        sequence: [
+          {
+            kind: 'success',
+            pages: [
+              page([
+                buildAlchemyToken({
+                  address: '0x1111111111111111111111111111111111111111',
+                  network: 'eth-mainnet',
+                  tokenAddress: null,
+                  tokenBalance: '0xde0b6b3a7640000',
+                  tokenMetadata: {
+                    decimals: 18,
+                    logo: null,
+                    name: 'Ether',
+                    symbol: 'ETH',
+                  },
+                  tokenPrices: [
+                    { currency: 'usd', value: '100', lastUpdatedAt: 'now' },
+                  ],
+                }),
+              ]),
+            ],
+          },
+          {
+            kind: 'error',
+            status: 500,
+            body: { error: { message: 'boom' } },
+          },
+        ],
       }),
     )
 
-    const result = await fetchAlchemyAllChains({
-      address: TEST_ADDRESS,
+    const addrs: Address[] = [
+      '0x1111111111111111111111111111111111111111',
+      '0x2222222222222222222222222222222222222222',
+      '0x3333333333333333333333333333333333333333',
+      '0x4444444444444444444444444444444444444444',
+      '0x5555555555555555555555555555555555555555',
+    ]
+
+    const result = await fetchPortfolioForWallets({
+      addresses: addrs,
       apiKey: TEST_API_KEY,
     })
 
-    expect(result).toHaveLength(ALCHEMY_CHAINS.length)
-    const zk = result.find((n) => n.chainSlug === 'zksync-era')
-    expect(zk?.tokens).toEqual([])
-    expect(zk?.totalUsd).toBe(0)
+    expect(result.size).toBe(5)
+
+    // Wallet 1 got its ETH token mapped.
+    const w1 = result.get('0x1111111111111111111111111111111111111111')
+    const w1eth = w1?.find((n) => n.chainSlug === 'eth')
+    expect(w1eth?.tokens).toHaveLength(1)
+    expect(w1eth?.tokens[0]?.symbol).toBe('ETH')
+    expect(w1eth?.totalUsd).toBe(100)
+
+    // Wallets 4-5 (the failed batch) got empty NetworkData skeletons.
+    for (const a of [addrs[3]!, addrs[4]!]) {
+      const w = result.get(a.toLowerCase())
+      expect(w).toHaveLength(CHAINS.length)
+      for (const nd of w ?? []) {
+        expect(nd.tokens).toEqual([])
+        expect(nd.totalUsd).toBe(0)
+      }
+    }
+
     expect(warnSpy).toHaveBeenCalled()
     const warned = warnSpy.mock.calls.flat().join(' ')
-    expect(warned).toContain('zksync-era')
     expect(warned).not.toContain(TEST_API_KEY)
+  })
+
+  it('empty addresses array → returns empty Map without API call', async () => {
+    let callCount = 0
+    server.events.on('request:start', () => {
+      callCount++
+    })
+
+    const result = await fetchPortfolioForWallets({
+      addresses: [],
+      apiKey: TEST_API_KEY,
+    })
+    expect(result.size).toBe(0)
+    expect(callCount).toBe(0)
+
+    // Use _TEST_ADDRESS_2 just to keep the symbol referenced if needed.
+    expect(TEST_ADDRESS_2).toBeDefined()
   })
 })

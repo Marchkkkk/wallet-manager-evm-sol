@@ -2,6 +2,7 @@ import {
   afterAll,
   afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   it,
@@ -9,72 +10,43 @@ import {
 } from 'vitest'
 import { setupServer } from 'msw/node'
 
-import { fetchWalletPortfolio } from '@/lib/portfolioClient'
 import {
-  ALCHEMY_CHAINS,
-  CHAINS,
-  MORALIS_CHAINS,
-} from '@/lib/chains'
-import { makeHandlers } from '@/test/handlers'
-import { makeAlchemyHandlers } from '@/test/alchemyHandlers'
-import type {
-  Address,
-  MoralisToken,
-  MoralisTokensResponse,
-} from '@/types'
-import type { AlchemyToken } from '@/lib/alchemyClient'
-
-const TEST_ADDRESS = '0xabcabcabcabcabcabcabcabcabcabcabcabcabca' as Address
-const MORALIS_KEY = 'moralis-test-key'
-const ALCHEMY_KEY = 'alchemy-test-key'
+  fetchPortfoliosForWallets,
+  fetchWalletPortfolio,
+} from '@/lib/portfolioClient'
+import { AlchemyError, type AlchemyToken } from '@/lib/alchemyClient'
+import { CHAINS } from '@/lib/chains'
+import { cacheClear } from '@/lib/cache'
+import { makeAlchemyHandlers, type AlchemyPage } from '@/test/alchemyHandlers'
+import type { Address } from '@/types'
 
 // ---- Fixtures --------------------------------------------------------------
 
-function buildMoralisToken(overrides: Partial<MoralisToken> = {}): MoralisToken {
-  return {
-    token_address: '0x1111111111111111111111111111111111111111',
-    symbol: 'TKN',
-    name: 'Token',
-    logo: null,
-    decimals: 18,
-    balance: '1000000000000000000',
-    balance_formatted: '1.0',
-    possible_spam: false,
-    verified_contract: true,
-    native_token: false,
-    usd_price: 2,
-    usd_value: 2,
-    ...overrides,
-  }
-}
+const ADDR_A = '0x1111111111111111111111111111111111111111' as Address
+const ADDR_B = '0x2222222222222222222222222222222222222222' as Address
+const ADDR_C = '0x3333333333333333333333333333333333333333' as Address
+const API_KEY = 'test-api-key'
 
-function buildMoralisPage(
-  result: MoralisToken[],
-  cursor: string | null = null,
-): MoralisTokensResponse {
-  return { cursor, page: 0, page_size: 100, result }
-}
-
-function buildAlchemyToken(
-  overrides: Partial<AlchemyToken> = {},
-): AlchemyToken {
+function buildAlchemyToken(overrides: Partial<AlchemyToken> = {}): AlchemyToken {
   return {
-    address: TEST_ADDRESS,
-    network: 'zksync-mainnet',
+    address: ADDR_A,
+    network: 'eth-mainnet',
     tokenAddress: null,
-    tokenBalance: '0xde0b6b3a7640000',
+    tokenBalance: '0xde0b6b3a7640000', // 1.0 native
     tokenMetadata: {
       decimals: 18,
       logo: null,
       name: 'Ether',
       symbol: 'ETH',
     },
-    tokenPrices: [
-      { currency: 'usd', value: '4000', lastUpdatedAt: '2026-01-01' },
-    ],
+    tokenPrices: [{ currency: 'usd', value: '4000', lastUpdatedAt: 'now' }],
     error: null,
     ...overrides,
   }
+}
+
+function page(tokens: AlchemyToken[], pageKey?: string): AlchemyPage {
+  return pageKey ? { tokens, pageKey } : { tokens }
 }
 
 // ---- MSW lifecycle ---------------------------------------------------------
@@ -82,167 +54,189 @@ function buildAlchemyToken(
 const server = setupServer()
 
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
+
+beforeEach(() => {
+  cacheClear()
+  localStorage.clear()
+})
+
 afterEach(() => {
   server.resetHandlers()
   vi.restoreAllMocks()
 })
+
 afterAll(() => server.close())
 
 // ---- Tests -----------------------------------------------------------------
 
-describe('fetchWalletPortfolio', () => {
-  it('both keys + both providers succeed → 21 NetworkData entries (20 moralis + 1 alchemy)', async () => {
+describe('fetchWalletPortfolio — cache miss', () => {
+  it('hits Alchemy on first call, writes cache, returns 12 NetworkData entries', async () => {
+    let callCount = 0
+    server.events.on('request:start', () => {
+      callCount++
+    })
     server.use(
-      ...makeHandlers({
-        default: {
-          kind: 'success',
-          pages: [
-            buildMoralisPage([
-              buildMoralisToken({ symbol: 'A', usd_value: 5, usd_price: 5 }),
-            ]),
-          ],
-        },
-      }),
       ...makeAlchemyHandlers({
         default: {
           kind: 'success',
-          pages: [{ tokens: [buildAlchemyToken()] }],
+          pages: [page([buildAlchemyToken({ address: ADDR_A })])],
         },
       }),
     )
 
     const result = await fetchWalletPortfolio({
-      address: TEST_ADDRESS,
-      apiKeys: {
-        moralisApiKey: MORALIS_KEY,
-        alchemyApiKey: ALCHEMY_KEY,
-      },
+      address: ADDR_A,
+      apiKey: API_KEY,
     })
 
+    expect(callCount).toBe(1)
     expect(result).toHaveLength(CHAINS.length)
-    expect(result.length).toBe(MORALIS_CHAINS.length + ALCHEMY_CHAINS.length)
-
-    const slugs = result.map((n) => n.chainSlug)
-    expect(slugs).toContain('eth')
-    expect(slugs).toContain('zksync-era')
-
     const eth = result.find((n) => n.chainSlug === 'eth')
     expect(eth?.tokens).toHaveLength(1)
-    expect(eth?.tokens[0]?.symbol).toBe('A')
-    expect(eth?.totalUsd).toBe(5)
-
-    const zk = result.find((n) => n.chainSlug === 'zksync-era')
-    expect(zk?.tokens).toHaveLength(1)
-    expect(zk?.tokens[0]?.symbol).toBe('ETH')
-    expect(zk?.totalUsd).toBe(4000)
+    expect(eth?.tokens[0]?.symbol).toBe('ETH')
+    expect(eth?.totalUsd).toBe(4000)
   })
+})
 
-  it('only moralisApiKey → 21 entries; alchemy chains empty without an HTTP call', async () => {
-    // Note: NO alchemy handler is registered. If portfolioClient tried to
-    // hit Alchemy, MSW would raise "unhandled request" because of
-    // `onUnhandledRequest: 'error'`. That's the assertion we want.
+describe('fetchWalletPortfolio — cache hit', () => {
+  it('does not hit Alchemy on the second call for the same (address, apiKey)', async () => {
+    let callCount = 0
+    server.events.on('request:start', () => {
+      callCount++
+    })
     server.use(
-      ...makeHandlers({
+      ...makeAlchemyHandlers({
+        default: {
+          kind: 'success',
+          pages: [page([buildAlchemyToken({ address: ADDR_A })])],
+        },
+      }),
+    )
+
+    await fetchWalletPortfolio({ address: ADDR_A, apiKey: API_KEY })
+    expect(callCount).toBe(1)
+
+    await fetchWalletPortfolio({ address: ADDR_A, apiKey: API_KEY })
+    // No second HTTP call — fully resolved from cache.
+    expect(callCount).toBe(1)
+  })
+})
+
+describe('fetchPortfoliosForWallets — multi-wallet all cached', () => {
+  it('does not hit Alchemy when every address has a fresh cache entry', async () => {
+    let callCount = 0
+    server.events.on('request:start', () => {
+      callCount++
+    })
+    server.use(
+      ...makeAlchemyHandlers({
+        default: { kind: 'success', pages: [page([])] },
+      }),
+    )
+
+    // Warm the cache with 3 distinct fetches.
+    await fetchWalletPortfolio({ address: ADDR_A, apiKey: API_KEY })
+    await fetchWalletPortfolio({ address: ADDR_B, apiKey: API_KEY })
+    await fetchWalletPortfolio({ address: ADDR_C, apiKey: API_KEY })
+    expect(callCount).toBe(3)
+
+    const result = await fetchPortfoliosForWallets({
+      addresses: [ADDR_A, ADDR_B, ADDR_C],
+      apiKey: API_KEY,
+    })
+
+    // No new requests.
+    expect(callCount).toBe(3)
+    expect(result.size).toBe(3)
+  })
+})
+
+describe('fetchPortfoliosForWallets — partial cache', () => {
+  it('hits Alchemy ONLY for the uncached addresses', async () => {
+    // Warm cache for ADDR_A only.
+    server.use(
+      ...makeAlchemyHandlers({
+        default: {
+          kind: 'success',
+          pages: [page([buildAlchemyToken({ address: ADDR_A })])],
+        },
+      }),
+    )
+    await fetchWalletPortfolio({ address: ADDR_A, apiKey: API_KEY })
+
+    // Now spy on the network and call for A, B, C.
+    let observedBody: unknown
+    server.events.on('request:start', async ({ request }) => {
+      observedBody = await request.clone().json()
+    })
+
+    server.resetHandlers()
+    server.use(
+      ...makeAlchemyHandlers({
         default: {
           kind: 'success',
           pages: [
-            buildMoralisPage([
-              buildMoralisToken({ symbol: 'X', usd_value: 1, usd_price: 1 }),
+            page([
+              buildAlchemyToken({ address: ADDR_B }),
+              buildAlchemyToken({ address: ADDR_C }),
             ]),
           ],
         },
       }),
     )
 
-    const result = await fetchWalletPortfolio({
-      address: TEST_ADDRESS,
-      apiKeys: { moralisApiKey: MORALIS_KEY, alchemyApiKey: '' },
+    const result = await fetchPortfoliosForWallets({
+      addresses: [ADDR_A, ADDR_B, ADDR_C],
+      apiKey: API_KEY,
     })
 
-    expect(result).toHaveLength(CHAINS.length)
-    const eth = result.find((n) => n.chainSlug === 'eth')
-    expect(eth?.tokens[0]?.symbol).toBe('X')
-
-    const zk = result.find((n) => n.chainSlug === 'zksync-era')
-    expect(zk).toBeDefined()
-    expect(zk?.tokens).toEqual([])
-    expect(zk?.totalUsd).toBe(0)
+    expect(result.size).toBe(3)
+    // The cache-miss call should ONLY include B and C, never A.
+    const body = observedBody as { addresses: Array<{ address: string }> }
+    expect(body.addresses).toHaveLength(2)
+    const sent = body.addresses.map((a) => a.address.toLowerCase()).sort()
+    expect(sent).toEqual([ADDR_B.toLowerCase(), ADDR_C.toLowerCase()])
   })
+})
 
-  it('only alchemyApiKey → 21 entries; moralis chains empty without an HTTP call', async () => {
+describe('portfolioClient — cache key isolation', () => {
+  it('different apiKeys do NOT share cache entries', async () => {
+    let callCount = 0
+    server.events.on('request:start', () => {
+      callCount++
+    })
     server.use(
       ...makeAlchemyHandlers({
         default: {
           kind: 'success',
-          pages: [{ tokens: [buildAlchemyToken()] }],
+          pages: [page([buildAlchemyToken({ address: ADDR_A })])],
         },
       }),
     )
 
-    const result = await fetchWalletPortfolio({
-      address: TEST_ADDRESS,
-      apiKeys: { moralisApiKey: '', alchemyApiKey: ALCHEMY_KEY },
-    })
+    await fetchWalletPortfolio({ address: ADDR_A, apiKey: 'key-one' })
+    expect(callCount).toBe(1)
 
-    expect(result).toHaveLength(CHAINS.length)
-    const zk = result.find((n) => n.chainSlug === 'zksync-era')
-    expect(zk?.tokens).toHaveLength(1)
-    expect(zk?.tokens[0]?.symbol).toBe('ETH')
-
-    // Every moralis chain entry exists but has zero tokens.
-    for (const c of MORALIS_CHAINS) {
-      const entry = result.find((n) => n.chainSlug === c.slug)
-      expect(entry).toBeDefined()
-      expect(entry?.tokens).toEqual([])
-      expect(entry?.totalUsd).toBe(0)
-    }
+    // Same address but a DIFFERENT apiKey must miss the cache.
+    await fetchWalletPortfolio({ address: ADDR_A, apiKey: 'key-two' })
+    expect(callCount).toBe(2)
   })
+})
 
-  it('both keys empty → 21 entries all empty, never throws', async () => {
-    const result = await fetchWalletPortfolio({
-      address: TEST_ADDRESS,
-      apiKeys: { moralisApiKey: '', alchemyApiKey: '' },
+describe('portfolioClient — empty apiKey', () => {
+  it('throws AlchemyError 401 without a network call', async () => {
+    let callCount = 0
+    server.events.on('request:start', () => {
+      callCount++
     })
 
-    expect(result).toHaveLength(CHAINS.length)
-    for (const n of result) {
-      expect(n.tokens).toEqual([])
-      expect(n.totalUsd).toBe(0)
-    }
+    await expect(
+      fetchWalletPortfolio({ address: ADDR_A, apiKey: '' }),
+    ).rejects.toBeInstanceOf(AlchemyError)
+    await expect(
+      fetchWalletPortfolio({ address: ADDR_A, apiKey: '   ' }),
+    ).rejects.toMatchObject({ status: 401, isAuth: true })
 
-    // Both moralis and alchemy chains represented.
-    const slugs = result.map((n) => n.chainSlug)
-    expect(slugs).toContain('eth')
-    expect(slugs).toContain('zksync-era')
-  })
-
-  it('moralis-side errors do not break the alchemy result (provider isolation)', async () => {
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    server.use(
-      ...makeHandlers({
-        default: { kind: 'error', status: 500, body: { message: 'boom' } },
-      }),
-      ...makeAlchemyHandlers({
-        default: {
-          kind: 'success',
-          pages: [{ tokens: [buildAlchemyToken()] }],
-        },
-      }),
-    )
-
-    const result = await fetchWalletPortfolio({
-      address: TEST_ADDRESS,
-      apiKeys: { moralisApiKey: MORALIS_KEY, alchemyApiKey: ALCHEMY_KEY },
-    })
-
-    expect(result).toHaveLength(CHAINS.length)
-    // Moralis chains all degraded to empty.
-    const eth = result.find((n) => n.chainSlug === 'eth')
-    expect(eth?.tokens).toEqual([])
-    // Alchemy chain still resolved successfully.
-    const zk = result.find((n) => n.chainSlug === 'zksync-era')
-    expect(zk?.tokens).toHaveLength(1)
-
-    expect(warnSpy).toHaveBeenCalled()
+    expect(callCount).toBe(0)
   })
 })

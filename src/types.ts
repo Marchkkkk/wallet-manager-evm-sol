@@ -33,7 +33,7 @@ export interface Wallet {
 }
 
 export interface NetworkData {
-  /** Moralis chain slug, e.g. 'eth', 'bsc', 'polygon'. */
+  /** Internal chain slug, e.g. 'eth', 'bsc', 'polygon'. */
   chainSlug: string
   /** Human chain name, e.g. 'Ethereum'. */
   chainName: string
@@ -48,19 +48,19 @@ export interface NetworkData {
 export interface TokenBalance {
   symbol: string
   name: string
-  /** Decimal-formatted amount (from Moralis `balance_formatted`). */
+  /** Decimal-formatted amount. */
   amount: string
-  /** Raw smallest-unit balance (from Moralis `balance`). */
+  /** Raw smallest-unit balance. */
   amountRaw: string
   decimals: number
   /** Token amount × USD price. May be 0 if no price. */
   usdValue: number
-  /** Per-token unit price in USD. Null when Moralis can't price. */
+  /** Per-token unit price in USD. Null when the provider can't price. */
   usdPrice: number | null
   /** CDN logo URL or null. */
   logo: string | null
   /**
-   * Contract address. For native tokens the Moralis sentinel
+   * Contract address. For native tokens the sentinel
    * '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' is preserved
    * (consumers should check `isNative` for display logic).
    */
@@ -68,46 +68,6 @@ export interface TokenBalance {
   isNative: boolean
   possibleSpam: boolean
   verifiedContract: boolean
-}
-
-/**
- * Raw shape of a single token entry returned by Moralis
- * `GET /wallets/{address}/tokens`.
- *
- * Per live-probed evidence: schema says `usd_price` is `string`,
- * but runtime returns `number`. Tolerate both at the boundary
- * and coerce to `number | null` in `TokenBalance`.
- */
-export interface MoralisToken {
-  token_address: string
-  symbol: string
-  name: string
-  logo: string | null
-  thumbnail?: string | null
-  decimals: number
-  balance: string
-  balance_formatted: string
-  possible_spam?: boolean
-  verified_contract?: boolean
-  native_token?: boolean
-  usd_price?: number | string | null
-  usd_price_24hr_percent_change?: number | string | null
-  usd_price_24hr_usd_change?: number | string | null
-  usd_value?: number | string | null
-  usd_value_24hr_usd_change?: number | string | null
-  portfolio_percentage?: number
-  total_supply?: string | null
-  total_supply_formatted?: string | null
-  percentage_relative_to_total_supply?: number | null
-  security_score?: number | null
-}
-
-export interface MoralisTokensResponse {
-  cursor: string | null
-  page: number
-  page_size: number
-  block_number?: number | string
-  result: MoralisToken[]
 }
 
 /** Sort options for the center panel. */

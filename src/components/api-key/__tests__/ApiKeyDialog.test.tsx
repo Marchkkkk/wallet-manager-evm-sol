@@ -16,25 +16,27 @@ vi.mock('sonner', () => ({
 
 beforeEach(() => {
   localStorage.clear()
-  useWalletStore.setState({ apiKey: '', alchemyApiKey: '', wallets: [] })
+  useWalletStore.setState({ apiKey: '', wallets: [] })
   useUiStore.setState({ apiKeyDialogOpen: false })
 })
 
 describe('ApiKeyDialog — auto-open behaviour', () => {
-  it('auto-opens when the Moralis key is empty', () => {
+  it('auto-opens when the Alchemy key is empty', () => {
     render(<ApiKeyDialog />)
     expect(screen.getByRole('dialog')).toBeInTheDocument()
-    expect(screen.getByText('API Keys')).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { name: /alchemy api key/i }),
+    ).toBeInTheDocument()
   })
 
-  it('stays closed when the Moralis key is already set', () => {
-    useWalletStore.setState({ apiKey: 'moralis-saved' })
+  it('stays closed when the Alchemy key is already set', () => {
+    useWalletStore.setState({ apiKey: 'alchemy-saved' })
     render(<ApiKeyDialog />)
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('opens via uiStore.apiKeyDialogOpen when Moralis is already set', () => {
-    useWalletStore.setState({ apiKey: 'moralis-saved' })
+  it('opens via uiStore.apiKeyDialogOpen when the key is already set', () => {
+    useWalletStore.setState({ apiKey: 'alchemy-saved' })
     useUiStore.setState({ apiKeyDialogOpen: true })
     render(<ApiKeyDialog />)
     expect(screen.getByRole('dialog')).toBeInTheDocument()
@@ -42,87 +44,52 @@ describe('ApiKeyDialog — auto-open behaviour', () => {
 })
 
 describe('ApiKeyDialog — save / disabled / trimming', () => {
-  it('Save & Close is disabled while the Moralis input is empty', () => {
+  it('Save & Close is disabled while the input is empty', () => {
     render(<ApiKeyDialog />)
     const save = screen.getByRole('button', { name: /save & close/i })
     expect(save).toBeDisabled()
   })
 
-  it('Save & Close becomes enabled once the Moralis field is filled', async () => {
+  it('Save & Close becomes enabled once the field is filled', async () => {
     const user = userEvent.setup()
     render(<ApiKeyDialog />)
 
-    const moralisInput = screen.getByLabelText(/moralis api key/i)
-    await user.type(moralisInput, 'moralis-fresh')
+    const input = screen.getByLabelText(/^api key/i)
+    await user.type(input, 'alchemy-fresh')
 
     const save = screen.getByRole('button', { name: /save & close/i })
     expect(save).toBeEnabled()
   })
 
-  it('persists a trimmed Moralis key and closes the dialog', async () => {
+  it('persists a trimmed key and closes the dialog', async () => {
     const user = userEvent.setup()
     render(<ApiKeyDialog />)
 
-    const moralisInput = screen.getByLabelText(/moralis api key/i)
-    await user.type(moralisInput, '   moralis-trim   ')
+    const input = screen.getByLabelText(/^api key/i)
+    await user.type(input, '   alchemy-trim   ')
 
     await user.click(screen.getByRole('button', { name: /save & close/i }))
 
-    expect(useWalletStore.getState().apiKey).toBe('moralis-trim')
-    expect(useWalletStore.getState().alchemyApiKey).toBe('')
+    expect(useWalletStore.getState().apiKey).toBe('alchemy-trim')
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).toBeNull()
     })
   })
-
-  it('does NOT call setAlchemyApiKey when the Alchemy field is left blank', async () => {
-    const user = userEvent.setup()
-    render(<ApiKeyDialog />)
-
-    await user.type(
-      screen.getByLabelText(/moralis api key/i),
-      'moralis-only',
-    )
-    await user.click(screen.getByRole('button', { name: /save & close/i }))
-
-    expect(useWalletStore.getState().apiKey).toBe('moralis-only')
-    expect(useWalletStore.getState().alchemyApiKey).toBe('')
-  })
-
-  it('persists both keys when the Alchemy field is filled', async () => {
-    const user = userEvent.setup()
-    render(<ApiKeyDialog />)
-
-    await user.type(
-      screen.getByLabelText(/moralis api key/i),
-      'moralis-here',
-    )
-    await user.type(
-      screen.getByLabelText(/alchemy api key/i),
-      'alchemy-here',
-    )
-    await user.click(screen.getByRole('button', { name: /save & close/i }))
-
-    const s = useWalletStore.getState()
-    expect(s.apiKey).toBe('moralis-here')
-    expect(s.alchemyApiKey).toBe('alchemy-here')
-  })
 })
 
 describe('ApiKeyDialog — dismissal guards', () => {
-  it('blocks Escape while the Moralis key is empty', async () => {
+  it('blocks Escape while the key is empty', async () => {
     const user = userEvent.setup()
     render(<ApiKeyDialog />)
 
     expect(screen.getByRole('dialog')).toBeInTheDocument()
     await user.keyboard('{Escape}')
-    // dialog must still be on screen
     expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 
-  it('allows Escape once the Moralis key has been saved', async () => {
+  it('allows Escape once the key has been saved', async () => {
     const user = userEvent.setup()
-    useWalletStore.setState({ apiKey: 'moralis-saved' })
+    useWalletStore.setState({ apiKey: 'alchemy-saved' })
     useUiStore.setState({ apiKeyDialogOpen: true })
     render(<ApiKeyDialog />)
 
@@ -135,18 +102,46 @@ describe('ApiKeyDialog — dismissal guards', () => {
 })
 
 describe('ApiKeyDialog — show/hide toggle', () => {
-  it('toggles the Moralis input between password and text', async () => {
+  it('toggles the input between password and text', async () => {
     const user = userEvent.setup()
     render(<ApiKeyDialog />)
 
-    const input = screen.getByLabelText(/moralis api key/i) as HTMLInputElement
+    const input = screen.getByLabelText(/^api key/i) as HTMLInputElement
     expect(input.type).toBe('password')
 
-    // The first show/hide toggle button is for Moralis.
-    const toggles = screen.getAllByRole('button', { name: /show key/i })
-    await user.click(toggles[0])
+    const toggle = screen.getByRole('button', { name: /show key/i })
+    await user.click(toggle)
 
     expect(input.type).toBe('text')
+  })
+})
+
+describe('ApiKeyDialog — clear', () => {
+  it('shows a Clear affordance only when a key is saved', () => {
+    const { rerender } = render(<ApiKeyDialog />)
+    expect(
+      screen.queryByRole('button', { name: /clear api key/i }),
+    ).toBeNull()
+
+    useWalletStore.setState({ apiKey: 'saved-key' })
+    useUiStore.setState({ apiKeyDialogOpen: true })
+    rerender(<ApiKeyDialog />)
+
+    expect(
+      screen.getByRole('button', { name: /clear api key/i }),
+    ).toBeInTheDocument()
+  })
+
+  it('clears the saved key when the Clear button is clicked', async () => {
+    const user = userEvent.setup()
+    useWalletStore.setState({ apiKey: 'saved-key' })
+    useUiStore.setState({ apiKeyDialogOpen: true })
+    render(<ApiKeyDialog />)
+
+    await user.click(
+      screen.getByRole('button', { name: /clear api key/i }),
+    )
+    expect(useWalletStore.getState().apiKey).toBe('')
   })
 })
 

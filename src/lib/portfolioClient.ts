@@ -1,31 +1,45 @@
 /**
- * Multi-provider portfolio orchestrator.
+ * Portfolio fetch orchestrator.
  *
- * Fans out to both Moralis and Alchemy in parallel, then concatenates their
- * per-chain `NetworkData` results into a single array. Neither provider can
- * break the other: both are wrapped in `Promise.allSettled`, and a missing
- * API key on either side degrades to "empty NetworkData entries for those
- * chains" rather than throwing.
+ * Thin wrapper over the Alchemy Portfolio API + a localStorage TTL cache.
+ * The cache key is `${apiKeyHash}|${address.toLowerCase()}` so different
+ * keys don't share entries and the raw secret never appears in storage.
+ *
+ * Single-wallet vs multi-wallet:
+ *   - `fetchWalletPortfolio` is the public single-wallet entry; useful for
+ *     ad-hoc / one-off calls. Uses the cache.
+ *   - `fetchPortfoliosForWallets` is the multi-wallet variant the
+ *     DataLoader-style batcher in `useWalletBalances` calls. It cache-checks
+ *     every address first and only hits Alchemy for the uncached ones.
  */
 
 import type { Address, NetworkData } from '@/types'
-import {
-  ALCHEMY_CHAINS,
-  MORALIS_CHAINS,
-  type Chain,
-} from '@/lib/chains'
-import { fetchAlchemyAllChains } from '@/lib/alchemyClient'
-import { fetchWalletAllChains } from '@/lib/moralisClient'
+import { CHAINS, type Chain } from '@/lib/chains'
+import { fetchPortfolioForWallets } from '@/lib/alchemyClient'
+import { cacheGet, cacheSet } from '@/lib/cache'
 
-export interface ApiKeys {
-  /** Moralis Web3 Data API key — covers 20 chains. */
-  moralisApiKey: string
-  /**
-   * Alchemy Portfolio API key — covers Alchemy-only chains (currently ZKsync
-   * Era). Semantically optional: if empty, Alchemy chains return empty
-   * `NetworkData` entries but are still present in the output.
-   */
-  alchemyApiKey: string
+/**
+ * Cache TTL for portfolio responses. 90s ≫ a hard reload but well short of
+ * "stale data" for token balances.
+ */
+export const CACHE_TTL_MS = 90_000
+
+/**
+ * Build a cache key. We never put the raw API key into storage — we hash it
+ * via FNV-1a so collisions between different keys are vanishingly unlikely
+ * while leaking nothing useful to an attacker with storage access.
+ */
+function fnv1a(s: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i)
+    h = Math.imul(h, 0x01000193) >>> 0
+  }
+  return h.toString(16).padStart(8, '0')
+}
+
+function makeKey(apiKey: string, address: string): string {
+  return `${fnv1a(apiKey)}|${address.toLowerCase()}`
 }
 
 function emptyNetworkData(chain: Chain): NetworkData {
@@ -38,53 +52,74 @@ function emptyNetworkData(chain: Chain): NetworkData {
   }
 }
 
-function emptyMoralisNetworks(): NetworkData[] {
-  return MORALIS_CHAINS.map((c) => emptyNetworkData(c))
-}
-
-function emptyAlchemyNetworks(): NetworkData[] {
-  return ALCHEMY_CHAINS.map((c) => emptyNetworkData(c))
+function buildEmptySkeleton(): NetworkData[] {
+  return CHAINS.map((c) => emptyNetworkData(c))
 }
 
 /**
- * Fetch the full cross-provider portfolio for a single wallet.
+ * Multi-wallet portfolio fetch with cache. Cache-checks every address;
+ * makes a single batched Alchemy call (with auto-pagination) for any
+ * remaining cache misses; writes successes back into the cache.
  *
- * Output ordering: all Moralis chains first (in the order declared in
- * `chains.ts`), then all Alchemy chains. Callers that need a specific UI
- * ordering should re-sort.
+ * Auth failures (401/403) bubble out as `AlchemyError`. Per-batch transient
+ * failures inside Alchemy are swallowed and surface as the empty 12-entry
+ * skeleton for the affected wallets.
+ */
+export async function fetchPortfoliosForWallets(args: {
+  addresses: Address[]
+  apiKey: string
+  signal?: AbortSignal
+}): Promise<Map<string, NetworkData[]>> {
+  const { addresses, apiKey, signal } = args
+  const out = new Map<string, NetworkData[]>()
+  if (addresses.length === 0) return out
+
+  // 1. Resolve cache hits.
+  const misses: Address[] = []
+  for (const addr of addresses) {
+    const lower = addr.toLowerCase()
+    const cached = cacheGet<NetworkData[]>(makeKey(apiKey, lower), CACHE_TTL_MS)
+    if (cached) {
+      out.set(lower, cached)
+    } else {
+      misses.push(addr)
+    }
+  }
+
+  // 2. Fetch the misses (if any).
+  if (misses.length > 0) {
+    const fetched = await fetchPortfolioForWallets({
+      addresses: misses,
+      apiKey,
+      signal,
+    })
+
+    for (const addr of misses) {
+      const lower = addr.toLowerCase()
+      const data = fetched.get(lower) ?? buildEmptySkeleton()
+      out.set(lower, data)
+      cacheSet<NetworkData[]>(makeKey(apiKey, lower), data)
+    }
+  }
+
+  return out
+}
+
+/**
+ * Single-wallet portfolio fetch with cache. Delegates to
+ * `fetchPortfoliosForWallets` so the cache + auth-error semantics stay
+ * identical.
  */
 export async function fetchWalletPortfolio(args: {
   address: Address
-  apiKeys: ApiKeys
+  apiKey: string
   signal?: AbortSignal
 }): Promise<NetworkData[]> {
-  const { address, apiKeys, signal } = args
-  const moralisKey = apiKeys.moralisApiKey.trim()
-  const alchemyKey = apiKeys.alchemyApiKey.trim()
-
-  const moralisPromise: Promise<NetworkData[]> =
-    moralisKey === ''
-      ? Promise.resolve(emptyMoralisNetworks())
-      : fetchWalletAllChains({ address, apiKey: moralisKey, signal })
-
-  const alchemyPromise: Promise<NetworkData[]> =
-    alchemyKey === ''
-      ? Promise.resolve(emptyAlchemyNetworks())
-      : fetchAlchemyAllChains({ address, apiKey: alchemyKey, signal })
-
-  const [moralisResult, alchemyResult] = await Promise.allSettled([
-    moralisPromise,
-    alchemyPromise,
-  ])
-
-  const moralisData =
-    moralisResult.status === 'fulfilled'
-      ? moralisResult.value
-      : emptyMoralisNetworks()
-  const alchemyData =
-    alchemyResult.status === 'fulfilled'
-      ? alchemyResult.value
-      : emptyAlchemyNetworks()
-
-  return [...moralisData, ...alchemyData]
+  const { address, apiKey, signal } = args
+  const result = await fetchPortfoliosForWallets({
+    addresses: [address],
+    apiKey,
+    signal,
+  })
+  return result.get(address.toLowerCase()) ?? buildEmptySkeleton()
 }

@@ -15,7 +15,7 @@
  *   - otherwise → Intl en-US grouping with up to `maxFraction` fractional
  *     digits, trailing zeros stripped (so "1000000.5" stays "1,000,000.5")
  *
- * @param amount - Decimal string from Moralis (e.g. "1234.56789012345").
+ * @param amount - Decimal amount string (e.g. "1234.56789012345").
  * @param maxFraction - Max fractional digits (default 6).
  */
 export function formatTokenAmount(amount: string, maxFraction = 6): string {

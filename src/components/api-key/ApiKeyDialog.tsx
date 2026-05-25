@@ -1,19 +1,11 @@
 import * as React from 'react'
-import {
-  ExternalLink,
-  Eye,
-  EyeOff,
-  Info,
-  Settings,
-  Trash2,
-} from 'lucide-react'
+import { ExternalLink, Eye, EyeOff, Settings, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { useWalletStore } from '@/stores/walletStore'
 import { useUiStore } from '@/stores/uiStore'
 import { cn } from '@/lib/utils'
 
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -25,7 +17,6 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Separator } from '@/components/ui/separator'
 
 interface ApiKeyDialogProps {
   /**
@@ -37,53 +28,46 @@ interface ApiKeyDialogProps {
 }
 
 /**
- * Modal dialog for entering / editing the two provider API keys.
+ * Modal dialog for entering / editing the Alchemy API key.
  *
- * - Auto-opens when the Moralis key is empty (Moralis is required).
+ * - Auto-opens when the Alchemy key is empty (required to fetch any data).
  * - Force-opens when `uiStore.apiKeyDialogOpen` is true (settings gear).
  * - When `open` / `onOpenChange` props are passed it acts controlled.
  *
- * The Alchemy key is OPTIONAL — it gates ZKsync Era only.
+ * Alchemy enforces an origin allowlist per-key on the dashboard, so we
+ * surface that gotcha inline.
  */
 export function ApiKeyDialog(
   props: ApiKeyDialogProps = {},
 ): React.ReactElement {
   const apiKey = useWalletStore((s) => s.apiKey)
-  const alchemyApiKey = useWalletStore((s) => s.alchemyApiKey)
   const setApiKey = useWalletStore((s) => s.setApiKey)
-  const setAlchemyApiKey = useWalletStore((s) => s.setAlchemyApiKey)
   const clearApiKey = useWalletStore((s) => s.clearApiKey)
-  const clearAlchemyApiKey = useWalletStore((s) => s.clearAlchemyApiKey)
 
   const apiKeyDialogOpen = useUiStore((s) => s.apiKeyDialogOpen)
   const setApiKeyDialogOpen = useUiStore((s) => s.setApiKeyDialogOpen)
 
-  const moralisRequired = apiKey.trim() === ''
+  const keyRequired = apiKey.trim() === ''
   const isControlled = props.open !== undefined
   const open = isControlled
     ? props.open === true
-    : moralisRequired || apiKeyDialogOpen
+    : keyRequired || apiKeyDialogOpen
 
-  const [localMoralis, setLocalMoralis] = React.useState<string>(apiKey)
-  const [localAlchemy, setLocalAlchemy] = React.useState<string>(alchemyApiKey)
-  const [showMoralis, setShowMoralis] = React.useState<boolean>(false)
-  const [showAlchemy, setShowAlchemy] = React.useState<boolean>(false)
+  const [localKey, setLocalKey] = React.useState<string>(apiKey)
+  const [showKey, setShowKey] = React.useState<boolean>(false)
 
-  // Resync drafts from the persisted store every time the dialog re-opens
-  // (so a cancelled edit doesn't bleed into the next session).
+  // Resync draft from the persisted store every time the dialog re-opens.
   const prevOpenRef = React.useRef<boolean>(open)
   React.useEffect(() => {
     if (open && !prevOpenRef.current) {
-      setLocalMoralis(apiKey)
-      setLocalAlchemy(alchemyApiKey)
-      setShowMoralis(false)
-      setShowAlchemy(false)
+      setLocalKey(apiKey)
+      setShowKey(false)
     }
     prevOpenRef.current = open
-  }, [open, apiKey, alchemyApiKey])
+  }, [open, apiKey])
 
-  const trimmedMoralis = localMoralis.trim()
-  const canSave = trimmedMoralis.length > 0
+  const trimmedKey = localKey.trim()
+  const canSave = trimmedKey.length > 0
 
   const closeDialog = React.useCallback((): void => {
     if (!isControlled) setApiKeyDialogOpen(false)
@@ -91,8 +75,8 @@ export function ApiKeyDialog(
   }, [isControlled, setApiKeyDialogOpen, props])
 
   const handleOpenChange = (next: boolean): void => {
-    if (!next && moralisRequired) {
-      // Hard-block dismiss until at least the Moralis key is saved.
+    if (!next && keyRequired) {
+      // Hard-block dismiss until a key is saved.
       return
     }
     if (!isControlled) setApiKeyDialogOpen(next)
@@ -101,111 +85,59 @@ export function ApiKeyDialog(
 
   const handleSave = (): void => {
     if (!canSave) return
-    const moralisTrimmed = localMoralis.trim()
-    const alchemyTrimmed = localAlchemy.trim()
-    const hadAlchemy = alchemyApiKey.trim().length > 0
-    const willHaveAlchemy = alchemyTrimmed.length > 0
-
-    setApiKey(moralisTrimmed)
-    if (willHaveAlchemy) {
-      setAlchemyApiKey(alchemyTrimmed)
-    } else if (hadAlchemy) {
-      clearAlchemyApiKey()
-    }
-
-    if (willHaveAlchemy && !hadAlchemy) {
-      toast.success('API keys saved — ZKsync Era enabled')
-    } else if (!willHaveAlchemy && hadAlchemy) {
-      toast.success('Moralis key saved (ZKsync disabled)')
-    } else {
-      toast.success('API keys saved')
-    }
-
+    setApiKey(trimmedKey)
+    toast.success('Alchemy API key saved')
     closeDialog()
   }
 
-  const handleClearMoralis = (): void => {
+  const handleClear = (): void => {
     clearApiKey()
-    setLocalMoralis('')
-  }
-
-  const handleClearAlchemy = (): void => {
-    clearAlchemyApiKey()
-    setLocalAlchemy('')
+    setLocalKey('')
   }
 
   const guardDismiss = (e: Event): void => {
-    if (moralisRequired) e.preventDefault()
+    if (keyRequired) e.preventDefault()
   }
 
-  const hasSavedMoralis = apiKey.length > 0
-  const hasSavedAlchemy = alchemyApiKey.length > 0
+  const hasSavedKey = apiKey.length > 0
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
         className="sm:max-w-md"
-        showCloseButton={!moralisRequired}
+        showCloseButton={!keyRequired}
         onEscapeKeyDown={guardDismiss}
         onInteractOutside={guardDismiss}
         onPointerDownOutside={guardDismiss}
       >
         <DialogHeader>
-          <DialogTitle>API Keys</DialogTitle>
+          <DialogTitle>Alchemy API Key</DialogTitle>
           <DialogDescription>
-            Enter your provider keys to start checking wallets.
+            Required to fetch wallet balances across all supported chains.
           </DialogDescription>
         </DialogHeader>
 
         <div className="flex flex-col gap-4">
           <ApiKeyField
-            id="moralis-api-key"
-            label="Moralis API Key"
-            required
-            placeholder="moralis_..."
-            helper="Used for Ethereum, Polygon, BSC, Arbitrum, Base, Optimism, and 14 other chains."
-            value={localMoralis}
-            onChange={setLocalMoralis}
-            show={showMoralis}
-            onToggleShow={() => setShowMoralis((v) => !v)}
-            providerUrl="https://admin.moralis.com"
-            providerLinkLabel="Get a free key at admin.moralis.com"
-            onClear={hasSavedMoralis ? handleClearMoralis : undefined}
-          />
-
-          <Separator />
-
-          <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-xs text-amber-700 dark:text-amber-300">
-            <Info
-              className="mt-0.5 h-3.5 w-3.5 shrink-0"
-              aria-hidden="true"
-            />
-            <span>
-              ZKsync Era is fetched via Alchemy. Without an Alchemy key, ZKsync
-              wallets simply show empty — everything else still works.
-            </span>
-          </div>
-
-          <ApiKeyField
             id="alchemy-api-key"
-            label="Alchemy API Key"
-            optional
+            label="API key"
+            required
             placeholder="alch_..."
-            helper="Used only for ZKsync Era. Without it, ZKsync wallets show empty."
-            value={localAlchemy}
-            onChange={setLocalAlchemy}
-            show={showAlchemy}
-            onToggleShow={() => setShowAlchemy((v) => !v)}
+            helper="Configure your dev origin in Alchemy dashboard → Apps → Security → Allowed Origins."
+            value={localKey}
+            onChange={setLocalKey}
+            show={showKey}
+            onToggleShow={() => setShowKey((v) => !v)}
             providerUrl="https://dashboard.alchemy.com"
             providerLinkLabel="Get a free key at dashboard.alchemy.com"
-            onClear={hasSavedAlchemy ? handleClearAlchemy : undefined}
+            onClear={hasSavedKey ? handleClear : undefined}
           />
         </div>
 
         <DialogFooter>
           <Button
             variant="outline"
-            disabled={moralisRequired}
+            disabled={keyRequired}
             onClick={() => handleOpenChange(false)}
           >
             Cancel
@@ -221,7 +153,7 @@ export function ApiKeyDialog(
 
 /**
  * Settings gear icon button — opens the API-key dialog manually so the
- * user can edit keys after they've been saved.
+ * user can edit the key after it's been saved.
  */
 export function SettingsTrigger(): React.ReactElement {
   const setApiKeyDialogOpen = useUiStore((s) => s.setApiKeyDialogOpen)
@@ -255,7 +187,6 @@ interface ApiKeyFieldProps {
   providerUrl: string
   providerLinkLabel: string
   required?: boolean
-  optional?: boolean
   onClear?: () => void
 }
 
@@ -271,7 +202,6 @@ function ApiKeyField({
   providerUrl,
   providerLinkLabel,
   required,
-  optional,
   onClear,
 }: ApiKeyFieldProps): React.ReactElement {
   return (
@@ -289,11 +219,6 @@ function ApiKeyField({
           )}
           {required && <span className="sr-only"> (required)</span>}
         </span>
-        {optional && (
-          <Badge variant="secondary" className="font-normal">
-            Optional
-          </Badge>
-        )}
       </Label>
 
       <p className="text-xs text-muted-foreground">{helper}</p>

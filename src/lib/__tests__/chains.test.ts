@@ -1,53 +1,89 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  ALCHEMY_CHAINS,
+  ALCHEMY_NETWORKS,
   ALL_CHAIN_SLUGS,
   CHAINS,
-  MORALIS_CHAINS,
+  NATIVE_TOKEN_SENTINEL,
+  chainByAlchemyNetwork,
   chainBySlug,
 } from '@/lib/chains'
 
 describe('chains registry', () => {
-  it('has 21 chains total (20 moralis + 1 alchemy)', () => {
-    expect(CHAINS.length).toBe(21)
-    expect(MORALIS_CHAINS.length).toBe(20)
-    expect(ALCHEMY_CHAINS.length).toBe(1)
+  it('has exactly 12 chains', () => {
+    expect(CHAINS.length).toBe(12)
   })
 
-  it('every chain carries a provider discriminator', () => {
-    for (const c of CHAINS) {
-      expect(c.provider === 'moralis' || c.provider === 'alchemy').toBe(true)
+  it('preserves the exact declared order', () => {
+    expect(CHAINS.map((c) => c.slug)).toEqual([
+      'eth',
+      'polygon',
+      'bsc',
+      'avalanche',
+      'arbitrum',
+      'optimism',
+      'base',
+      'linea',
+      'gnosis',
+      'ronin',
+      'monad',
+      'zksync-era',
+    ])
+  })
+
+  it('drops the 9 unsupported chains entirely', () => {
+    const slugs = new Set<string>(CHAINS.map((c) => c.slug))
+    for (const dropped of [
+      'fantom',
+      'cronos',
+      'chiliz',
+      'moonbeam',
+      'moonriver',
+      'flow',
+      'lisk',
+      'pulse',
+      'sei',
+    ]) {
+      expect(slugs.has(dropped)).toBe(false)
     }
   })
 
-  it('exposes the ZKsync Era entry on the alchemy side', () => {
-    const zk = chainBySlug['zksync-era']
-    expect(zk).toBeDefined()
-    expect(zk.name).toBe('ZKsync Era')
-    expect(zk.hex).toBe('0x144')
-    expect(zk.provider).toBe('alchemy')
-    expect(zk.alchemyNetwork).toBe('zksync-mainnet')
-
-    expect(ALCHEMY_CHAINS).toHaveLength(1)
-    expect(ALCHEMY_CHAINS[0]?.slug).toBe('zksync-era')
+  it('maps every internal slug to its expected Alchemy network slug', () => {
+    expect(chainBySlug['eth'].alchemyNetwork).toBe('eth-mainnet')
+    expect(chainBySlug['polygon'].alchemyNetwork).toBe('matic-mainnet')
+    expect(chainBySlug['bsc'].alchemyNetwork).toBe('bnb-mainnet')
+    expect(chainBySlug['avalanche'].alchemyNetwork).toBe('avax-mainnet')
+    expect(chainBySlug['arbitrum'].alchemyNetwork).toBe('arb-mainnet')
+    expect(chainBySlug['optimism'].alchemyNetwork).toBe('opt-mainnet')
+    expect(chainBySlug['base'].alchemyNetwork).toBe('base-mainnet')
+    expect(chainBySlug['linea'].alchemyNetwork).toBe('linea-mainnet')
+    expect(chainBySlug['gnosis'].alchemyNetwork).toBe('gnosis-mainnet')
+    expect(chainBySlug['ronin'].alchemyNetwork).toBe('ronin-mainnet')
+    expect(chainBySlug['monad'].alchemyNetwork).toBe('monad-mainnet')
+    expect(chainBySlug['zksync-era'].alchemyNetwork).toBe('zksync-mainnet')
   })
 
-  it('moralis chains keep their familiar slugs and omit alchemyNetwork', () => {
-    const slugs = MORALIS_CHAINS.map((c) => c.slug)
-    expect(slugs).toContain('eth')
-    expect(slugs).toContain('polygon')
-    expect(slugs).not.toContain('zksync-era')
-    for (const c of MORALIS_CHAINS) {
-      expect(c.provider).toBe('moralis')
-      // MoralisChain literals never declare `alchemyNetwork`; verify
-      // at runtime that the key isn't present either.
-      const record = c as Readonly<Record<string, unknown>>
-      expect(record.alchemyNetwork).toBeUndefined()
+  it('ALCHEMY_NETWORKS aligns with CHAINS and contains all 12 slugs', () => {
+    expect(ALCHEMY_NETWORKS.length).toBe(12)
+    expect(ALCHEMY_NETWORKS).toEqual(CHAINS.map((c) => c.alchemyNetwork))
+  })
+
+  it('chainByAlchemyNetwork resolves back to the original chain entry', () => {
+    for (const c of CHAINS) {
+      const looked = chainByAlchemyNetwork[c.alchemyNetwork]
+      expect(looked).toBeDefined()
+      expect(looked.slug).toBe(c.slug)
     }
   })
 
   it('ALL_CHAIN_SLUGS aligns with CHAINS length', () => {
     expect(ALL_CHAIN_SLUGS.length).toBe(CHAINS.length)
+    expect(ALL_CHAIN_SLUGS).toEqual(CHAINS.map((c) => c.slug))
+  })
+
+  it('exposes the native-token sentinel constant', () => {
+    expect(NATIVE_TOKEN_SENTINEL).toBe(
+      '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+    )
   })
 })

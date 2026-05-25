@@ -15,7 +15,7 @@ export interface UiState {
   tokenSearch: string
   /**
    * Whether the API-key dialog is currently force-open from a settings entry
-   * point (gear icon). The dialog ALSO auto-opens when the Moralis key is
+   * point (gear icon). The dialog ALSO auto-opens when the Alchemy key is
    * empty — this flag only tracks user-driven opens for editing.
    */
   apiKeyDialogOpen: boolean

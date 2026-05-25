@@ -53,7 +53,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   localStorage.clear()
-  useWalletStore.setState({ apiKey: '', alchemyApiKey: '', wallets: [] })
+  useWalletStore.setState({ apiKey: '', wallets: [] })
   vi.clearAllMocks()
 })
 

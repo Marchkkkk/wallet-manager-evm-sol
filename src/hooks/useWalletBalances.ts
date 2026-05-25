@@ -6,10 +6,20 @@
  * into the Zustand `walletStore`. Call this exactly ONCE at the top of
  * `<App />` so the bridge is mounted while the app is alive.
  *
+ * ## DataLoader-style batcher
+ *
+ *   Each wallet still owns its own React Query entry (so status / retry /
+ *   error tracking remains per-wallet). The query function does NOT call
+ *   Alchemy directly — instead it pushes its address into a module-scoped
+ *   pending batch and waits. A 50ms debounce window collects every queryFn
+ *   call from the same render tick, then issues ONE call to
+ *   `fetchPortfoliosForWallets` that resolves all pending promises.
+ *
+ *   Result: N wallets → 1 (or ⌈N/3⌉ batched) Alchemy request instead of N.
+ *
  * ## Why a fingerprint dep, not the result/wallet arrays
  *
- *   - `wallets` gets a fresh array identity on every `updateWallet` call
- *     (Zustand re-emits an immutable slice).
+ *   - `wallets` gets a fresh array identity on every `updateWallet` call.
  *   - `results` gets a fresh array identity on every render.
  *   Putting either in the effect dep array causes the effect to re-fire on
  *   every render, which itself calls `updateWallet`, which produces another
@@ -27,49 +37,131 @@
  *   render and effect). Reading `getState()` inside the effect always sees
  *   the latest store snapshot, so every `updateWallet` patch is applied to
  *   the live wallet — never a ghost.
- *
- * ## Invariants
- *
- *   1. `updateWallet` is only called when status NEEDS to change
- *      (`w.status !== newStatus`). Re-running the effect with unchanged state
- *      produces zero store writes.
- *   2. `wallets` / `results` arrays NEVER appear in the effect dep array.
- *   3. Empty `apiKey` ⇒ every query is `enabled: false` ⇒ no fetches, no
- *      store writes.
- *   4. `gcTime: Infinity` + `staleTime: Infinity` ⇒ a wallet that has reached
- *      `success`/`error` will never be silently refetched. The only path back
- *      to `pending` is `retryWallet` (which bumps `retryNonce`, changing the
- *      queryKey).
  */
 
 import { useEffect } from 'react'
 import { useQueries } from '@tanstack/react-query'
 
 import { useWalletStore } from '@/stores/walletStore'
-import { fetchWalletPortfolio } from '@/lib/portfolioClient'
-import { MoralisError } from '@/lib/moralisClient'
+import { fetchPortfoliosForWallets } from '@/lib/portfolioClient'
 import { AlchemyError } from '@/lib/alchemyClient'
+import type { Address, NetworkData } from '@/types'
+
+// ---------------------------------------------------------------------------
+// Batcher (module-scoped)
+// ---------------------------------------------------------------------------
+
+interface PendingRequest {
+  address: Address
+  resolve: (data: NetworkData[]) => void
+  reject: (err: unknown) => void
+}
+
+let pendingBatch: PendingRequest[] = []
+let batchTimer: ReturnType<typeof setTimeout> | null = null
+let currentApiKey = ''
+
+/** ms window during which concurrent queryFn calls coalesce into one batch. */
+const BATCH_WINDOW_MS = 50
+
+/**
+ * Schedule `address` for inclusion in the next batched Alchemy call. Returns
+ * a promise that resolves with this wallet's `NetworkData[]` once the batch
+ * fires.
+ *
+ * If `apiKey` changes mid-batch (e.g. user edited their key while a fetch
+ * was pending), the existing pending requests are rejected with a retriable
+ * error so React Query will refetch them under the new key.
+ */
+export function scheduleBatch(args: {
+  address: Address
+  apiKey: string
+  signal?: AbortSignal
+}): Promise<NetworkData[]> {
+  // Defensive: if a different key arrives mid-batch, drain the existing
+  // batch with an error rather than mixing keys in one request.
+  if (currentApiKey && currentApiKey !== args.apiKey) {
+    const drained = pendingBatch
+    pendingBatch = []
+    if (batchTimer) {
+      clearTimeout(batchTimer)
+      batchTimer = null
+    }
+    const err = new Error('API key changed during batch')
+    for (const req of drained) req.reject(err)
+  }
+  currentApiKey = args.apiKey
+
+  return new Promise<NetworkData[]>((resolve, reject) => {
+    const entry: PendingRequest = {
+      address: args.address,
+      resolve,
+      reject,
+    }
+    pendingBatch.push(entry)
+
+    if (args.signal) {
+      args.signal.addEventListener(
+        'abort',
+        () => {
+          reject(args.signal?.reason ?? new Error('aborted'))
+        },
+        { once: true },
+      )
+    }
+
+    if (!batchTimer) {
+      batchTimer = setTimeout(() => {
+        void flushBatch()
+      }, BATCH_WINDOW_MS)
+    }
+  })
+}
+
+async function flushBatch(): Promise<void> {
+  const batch = pendingBatch
+  pendingBatch = []
+  batchTimer = null
+  if (batch.length === 0) {
+    currentApiKey = ''
+    return
+  }
+
+  const apiKey = currentApiKey
+  currentApiKey = ''
+
+  try {
+    const result = await fetchPortfoliosForWallets({
+      addresses: batch.map((b) => b.address),
+      apiKey,
+    })
+    for (const req of batch) {
+      const data = result.get(req.address.toLowerCase()) ?? []
+      req.resolve(data)
+    }
+  } catch (err) {
+    for (const req of batch) req.reject(err)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Hook
+// ---------------------------------------------------------------------------
 
 export function useWalletBalances(): void {
   const wallets = useWalletStore((s) => s.wallets)
   const apiKey = useWalletStore((s) => s.apiKey)
-  const alchemyApiKey = useWalletStore((s) => s.alchemyApiKey)
 
   const results = useQueries({
     queries: wallets.map((wallet) => ({
       queryKey: [
-        'wallet-balances',
+        'wallet-portfolio',
         wallet.address,
         apiKey,
-        alchemyApiKey,
         wallet.retryNonce,
       ] as const,
       queryFn: ({ signal }: { signal: AbortSignal }) =>
-        fetchWalletPortfolio({
-          address: wallet.address,
-          apiKeys: { moralisApiKey: apiKey, alchemyApiKey: alchemyApiKey },
-          signal,
-        }),
+        scheduleBatch({ address: wallet.address, apiKey, signal }),
       enabled: Boolean(apiKey) && wallet.status === 'pending',
       staleTime: Infinity,
       gcTime: Infinity,
@@ -78,7 +170,6 @@ export function useWalletBalances(): void {
       refetchOnReconnect: false,
       retry: (failureCount: number, error: unknown) => {
         if (failureCount >= 3) return false
-        if (error instanceof MoralisError && error.isRateLimit) return true
         if (error instanceof AlchemyError && error.isRateLimit) return true
         return false
       },
