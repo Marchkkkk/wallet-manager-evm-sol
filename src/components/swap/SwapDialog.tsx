@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button'
 
 import { SwapForm, type SwapDraft } from '@/components/swap/SwapForm'
 import { SwapPreview } from '@/components/swap/SwapPreview'
+import { SwapStatus, type SwapState } from '@/components/swap/SwapStatus'
 
 export interface SwapDialogProps {
   /** The signer wallet. MUST satisfy `wallet.canSign === true`. */
@@ -61,6 +62,7 @@ export function SwapDialog({
   const [draft, setDraft] = React.useState<SwapDraft | null>(null)
   const [quote, setQuote] = React.useState<ZeroExQuoteResponse | null>(null)
   const [statusMode, setStatusMode] = React.useState<StatusMode>('swap')
+  const [swapState, setSwapState] = React.useState<SwapState | null>(null)
 
   // Reset internal machine on each fresh open. Mirrors SendDialog.
   const prevOpenRef = React.useRef<boolean>(open)
@@ -70,11 +72,32 @@ export function SwapDialog({
       setDraft(null)
       setQuote(null)
       setStatusMode('swap')
+      setSwapState(null)
     }
     prevOpenRef.current = open
   }, [open])
 
   const keyMissing = zeroExApiKey.trim() === ''
+
+  // Dismiss is blocked only during the broadcast / requote window. Either
+  // we already pre-seeded `swapState` when entering 'status', or SwapStatus
+  // has bubbled its first transition up; in both cases the in-flight
+  // checks below are correct.
+  const broadcastInFlight =
+    step === 'status' &&
+    swapState !== null &&
+    (swapState.kind === 'approving' ||
+      swapState.kind === 'requoting' ||
+      swapState.kind === 'swapping')
+
+  const handleOpenChange = (next: boolean): void => {
+    if (!next && broadcastInFlight) return
+    onOpenChange(next)
+  }
+
+  const guardDismiss = (e: Event): void => {
+    if (broadcastInFlight) e.preventDefault()
+  }
 
   const handleAddKey = (): void => {
     // Open the global API-key dialog so the user can add the 0x key, and
@@ -84,8 +107,14 @@ export function SwapDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogContent
+        className="sm:max-w-md"
+        showCloseButton={!broadcastInFlight}
+        onEscapeKeyDown={guardDismiss}
+        onInteractOutside={guardDismiss}
+        onPointerDownOutside={guardDismiss}
+      >
         <DialogHeader>
           <DialogTitle>Swap</DialogTitle>
           <DialogDescription>
@@ -131,21 +160,30 @@ export function SwapDialog({
                 onApprove={(q) => {
                   setQuote(q)
                   setStatusMode('approve')
+                  // Pre-seed the live state so the dismiss-guard is armed
+                  // immediately, before SwapStatus's first render.
+                  setSwapState({ kind: 'approving' })
                   setStep('status')
                 }}
                 onSwap={(q) => {
                   setQuote(q)
                   setStatusMode('swap')
+                  setSwapState({ kind: 'swapping' })
                   setStep('status')
                 }}
               />
             )}
             {step === 'status' && draft !== null && quote !== null && (
-              <div className="text-sm text-muted-foreground">
-                {/* SwapStatus is wired in commit 13. The placeholder echoes
-                    the chosen mode so QA can verify the handoff in commit 12. */}
-                Status step ({statusMode}) is wired in commit 13.
-              </div>
+              <SwapStatus
+                wallet={wallet}
+                draft={draft}
+                quote={quote}
+                mode={statusMode}
+                onStateChange={setSwapState}
+                onDone={() => {
+                  onOpenChange(false)
+                }}
+              />
             )}
           </>
         )}

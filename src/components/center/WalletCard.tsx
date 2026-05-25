@@ -15,6 +15,7 @@ import { WalletCardSkeleton } from '@/components/shared/WalletCardSkeleton'
 import { WalletCardHeader } from '@/components/center/WalletCardHeader'
 import { NetworkSection } from '@/components/center/NetworkSection'
 import { SendDialog } from '@/components/send/SendDialog'
+import { SwapDialog } from '@/components/swap/SwapDialog'
 
 interface WalletCardProps {
   wallet: Wallet
@@ -41,9 +42,10 @@ export function WalletCard({ wallet }: WalletCardProps): React.ReactElement {
   const disabledChains = useUiStore((s) => s.disabledChains)
   const selectedTokenKey = useUiStore((s) => s.selectedTokenKey)
   const hideZeroBalances = useUiStore((s) => s.hideZeroBalances)
-  // Each WalletCard owns the open-state for its own Send dialog. Per the
-  // design decision, NO global uiStore field is used for this.
+  // Each WalletCard owns the open-state for its own Send/Swap dialogs.
+  // Per the design decision, NO global uiStore field is used for either.
   const [sendOpen, setSendOpen] = useState<boolean>(false)
+  const [swapOpen, setSwapOpen] = useState<boolean>(false)
 
   const visibleNetworks = useMemo<NetworkData[]>(() => {
     if (wallet.data === null) return []
@@ -97,6 +99,9 @@ export function WalletCard({ wallet }: WalletCardProps): React.ReactElement {
           onSendClick={() => {
             setSendOpen(true)
           }}
+          onSwapClick={() => {
+            setSwapOpen(true)
+          }}
         />
       </CardHeader>
       <CardContent className="px-0">
@@ -115,11 +120,18 @@ export function WalletCard({ wallet }: WalletCardProps): React.ReactElement {
         )}
       </CardContent>
       {wallet.canSign && wallet.data !== null && (
-        <SendDialog
-          wallet={wallet}
-          open={sendOpen}
-          onOpenChange={setSendOpen}
-        />
+        <>
+          <SendDialog
+            wallet={wallet}
+            open={sendOpen}
+            onOpenChange={setSendOpen}
+          />
+          <SwapDialog
+            wallet={wallet}
+            open={swapOpen}
+            onOpenChange={setSwapOpen}
+          />
+        </>
       )}
     </Card>
   )
