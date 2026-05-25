@@ -130,8 +130,8 @@ export function ApiKeyDialog(
               </li>
               <li>
                 In the app's <span className="font-medium text-foreground">Networks</span> tab,
-                enable all 12 chains: Ethereum, Polygon, BNB, Avalanche, Arbitrum,
-                Optimism, Base, Linea, Gnosis, Ronin, Monad, ZKsync Mainnet.
+                enable all 11 chains: Ethereum, Polygon, BNB, Avalanche, Arbitrum,
+                Optimism, Base, Linea, Gnosis, Zora, ZKsync Mainnet.
               </li>
               <li>
                 In the <span className="font-medium text-foreground">Security</span> tab,

@@ -10,8 +10,8 @@ import {
 } from '@/lib/chains'
 
 describe('chains registry', () => {
-  it('has exactly 12 chains', () => {
-    expect(CHAINS.length).toBe(12)
+  it('has exactly 11 chains', () => {
+    expect(CHAINS.length).toBe(11)
   })
 
   it('preserves the exact declared order', () => {
@@ -25,13 +25,12 @@ describe('chains registry', () => {
       'base',
       'linea',
       'gnosis',
-      'ronin',
-      'monad',
+      'zora',
       'zksync-era',
     ])
   })
 
-  it('drops the 9 unsupported chains entirely', () => {
+  it('drops Moralis-only / dropped chains entirely', () => {
     const slugs = new Set<string>(CHAINS.map((c) => c.slug))
     for (const dropped of [
       'fantom',
@@ -43,6 +42,8 @@ describe('chains registry', () => {
       'lisk',
       'pulse',
       'sei',
+      'ronin',
+      'monad',
     ]) {
       expect(slugs.has(dropped)).toBe(false)
     }
@@ -58,13 +59,12 @@ describe('chains registry', () => {
     expect(chainBySlug['base'].alchemyNetwork).toBe('base-mainnet')
     expect(chainBySlug['linea'].alchemyNetwork).toBe('linea-mainnet')
     expect(chainBySlug['gnosis'].alchemyNetwork).toBe('gnosis-mainnet')
-    expect(chainBySlug['ronin'].alchemyNetwork).toBe('ronin-mainnet')
-    expect(chainBySlug['monad'].alchemyNetwork).toBe('monad-mainnet')
+    expect(chainBySlug['zora'].alchemyNetwork).toBe('zora-mainnet')
     expect(chainBySlug['zksync-era'].alchemyNetwork).toBe('zksync-mainnet')
   })
 
-  it('ALCHEMY_NETWORKS aligns with CHAINS and contains all 12 slugs', () => {
-    expect(ALCHEMY_NETWORKS.length).toBe(12)
+  it('ALCHEMY_NETWORKS aligns with CHAINS and contains all 11 slugs', () => {
+    expect(ALCHEMY_NETWORKS.length).toBe(11)
     expect(ALCHEMY_NETWORKS).toEqual(CHAINS.map((c) => c.alchemyNetwork))
   })
 
