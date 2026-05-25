@@ -335,14 +335,28 @@ export async function fetchPortfolioForWallets(args: {
   const out = new Map<string, NetworkData[]>()
   if (addresses.length === 0) return out
 
-  // Pre-populate every requested address with the 12-chain skeleton so the
+  // Dedupe input case-insensitively. React Query in StrictMode / concurrent
+  // mode can invoke queryFn twice for the same wallet, so the batcher may
+  // hand us `[wallet, wallet]`. Without dedup we'd send the address twice
+  // to Alchemy and push every token into the same skeleton twice (visible
+  // as "Native" / "MEME" appearing 2x in the UI and React key warnings).
+  const seen = new Set<string>()
+  const uniqueAddresses: Address[] = []
+  for (const a of addresses) {
+    const lower = a.toLowerCase()
+    if (seen.has(lower)) continue
+    seen.add(lower)
+    uniqueAddresses.push(a)
+  }
+
+  // Pre-populate every requested address with the per-chain skeleton so the
   // caller never has to handle missing keys.
-  for (const addr of addresses) {
+  for (const addr of uniqueAddresses) {
     out.set(addr.toLowerCase(), buildEmptyNetworkSkeleton())
   }
 
   const networks = ALCHEMY_NETWORKS as unknown as AlchemyNetwork[]
-  const batches = chunk(addresses, ADDRESSES_PER_BATCH)
+  const batches = chunk(uniqueAddresses, ADDRESSES_PER_BATCH)
   let firstError: AlchemyError | null = null
 
   const tasks = batches.map((batch) =>
