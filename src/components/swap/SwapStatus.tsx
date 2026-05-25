@@ -163,6 +163,7 @@ export function SwapStatus({
             : undefined,
         })
       } catch (err) {
+        console.error('[swap] broadcast failed', { slug, err })
         const msg = humanizeViemError(err)
         setState({ kind: 'failed', error: msg, approveHash })
         toast.error(msg)
@@ -195,6 +196,7 @@ export function SwapStatus({
           toast.error('Swap reverted on-chain')
         }
       } catch (err) {
+        console.error('[swap] receipt wait failed', { slug, swapHash, err })
         const msg = humanizeViemError(err)
         setState({ kind: 'failed', error: msg, approveHash, swapHash })
         toast.error(msg)
@@ -229,6 +231,7 @@ export function SwapStatus({
           amountUnits: maxUint256,
         })
       } catch (err) {
+        console.error('[swap] approval broadcast failed', { slug, err })
         const msg = humanizeViemError(err)
         setState({ kind: 'failed', error: msg })
         toast.error(msg)
@@ -249,6 +252,7 @@ export function SwapStatus({
           return
         }
       } catch (err) {
+        console.error('[swap] approval receipt failed', { slug, approveHash, err })
         const msg = humanizeViemError(err)
         setState({ kind: 'failed', error: msg, approveHash })
         toast.error(msg)

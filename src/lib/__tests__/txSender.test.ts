@@ -230,11 +230,30 @@ describe('humanizeViemError', () => {
     expect(humanizeViemError(null)).toBe('null')
   })
 
-  it('uses BaseError.shortMessage for viem errors with no revert cause', () => {
+  it('uses BaseError.shortMessage for viem errors with no revert cause and no details', () => {
+    const err = new BaseError('short rpc message')
+    expect(humanizeViemError(err)).toBe('short rpc message')
+  })
+
+  it('combines shortMessage and inner details when both add signal', () => {
+    // When viem wraps a provider error, the outer shortMessage is often
+    // generic and the actual cause sits in `.details`. We surface both so
+    // users can see what their provider actually said.
     const err = new BaseError('short rpc message', {
       details: 'long internal details',
     })
-    expect(humanizeViemError(err)).toBe('short rpc message')
+    expect(humanizeViemError(err)).toBe(
+      'short rpc message — long internal details',
+    )
+  })
+
+  it('uses just the details string when shortMessage is contained within it', () => {
+    const err = new BaseError('long internal details about a fault', {
+      details: 'long internal details about a fault',
+    })
+    expect(humanizeViemError(err)).toBe(
+      'long internal details about a fault',
+    )
   })
 
   it('extracts the revert reason from a ContractFunctionRevertedError in the cause chain', () => {

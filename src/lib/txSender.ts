@@ -113,6 +113,35 @@ export function humanizeViemError(err: unknown): string {
         'Transaction would revert'
       )
     }
+
+    // Dig for the most-informative inner provider message. viem wraps
+    // HTTP/RPC errors several layers deep:
+    //   TransactionExecutionError
+    //     → HttpRequestError | RpcRequestError
+    //         → details: "<actual Alchemy / RPC message>"
+    // The outer `shortMessage` is often generic ("An error occurred while
+    // executing the transaction"), so we prefer the innermost `details`
+    // string when present.
+    const detailsHolder = err.walk((e) => {
+      if (!(e instanceof BaseError)) return false
+      const d = (e as { details?: unknown }).details
+      return typeof d === 'string' && d.length > 0
+    })
+    if (detailsHolder instanceof BaseError) {
+      const d = (detailsHolder as { details?: unknown }).details
+      if (typeof d === 'string' && d.length > 0) {
+        // Combine the outer short label with the provider message when both
+        // add signal (e.g. "Insufficient funds: 0xdeadbeef out of gas").
+        if (
+          err.shortMessage &&
+          err.shortMessage !== d &&
+          !err.shortMessage.includes(d)
+        ) {
+          return `${err.shortMessage} — ${d}`
+        }
+        return d
+      }
+    }
     return err.shortMessage
   }
   if (err instanceof Error) return err.message

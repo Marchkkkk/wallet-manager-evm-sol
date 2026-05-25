@@ -182,6 +182,10 @@ export function TransactionStatus({
               amountUnits,
             })
       } catch (err) {
+        // Log the raw error so users can share DevTools output when the
+        // humanised string isn't specific enough (e.g. provider-specific
+        // "Missing or invalid parameters" type errors).
+        console.error('[send] broadcast failed', { slug, isNative, err })
         const msg = humanizeViemError(err)
         setState({ kind: 'failed', error: msg })
         toast.error(msg)
@@ -209,6 +213,7 @@ export function TransactionStatus({
           toast.error('Transaction reverted on-chain')
         }
       } catch (err) {
+        console.error('[send] receipt wait failed', { slug, hash, err })
         const msg = humanizeViemError(err)
         setState({ kind: 'failed', error: msg, hash })
         toast.error(msg)
