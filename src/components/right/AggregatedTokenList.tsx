@@ -87,37 +87,54 @@ function TokenRow({
         role="option"
         aria-selected={selected}
         className={cn(
-          'group w-full flex items-center gap-3 px-3 py-2.5 cursor-pointer transition-colors text-left',
-          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+          'group w-full flex items-start gap-3 px-3 py-2.5 cursor-pointer transition-colors text-left',
+          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
           selected ? 'bg-accent text-accent-foreground' : 'hover:bg-muted/50',
         )}
       >
         <TokenLogo logo={token.logo} symbol={token.symbol} />
 
         <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="font-medium text-sm text-foreground truncate">
-              {token.symbol}
+          {/* Row 1: symbol (+ spam icon) | total amount */}
+          <div className="flex items-baseline gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+              <span className="font-medium text-sm text-foreground truncate">
+                {token.symbol || '—'}
+              </span>
+              {token.possibleSpam && (
+                <Tooltip delayDuration={200}>
+                  <TooltipTrigger asChild>
+                    <span
+                      className="inline-flex items-center text-amber-500 dark:text-amber-400 shrink-0"
+                      aria-label="Possible spam token"
+                    >
+                      <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">
+                    Possible spam token
+                  </TooltipContent>
+                </Tooltip>
+              )}
+            </div>
+            <span className="text-sm font-medium text-foreground tabular-nums shrink-0">
+              {formatTokenAmount(token.totalAmount)}
             </span>
-            {token.possibleSpam && (
-              <Tooltip delayDuration={200}>
-                <TooltipTrigger asChild>
-                  <span
-                    className="inline-flex items-center text-amber-500 dark:text-amber-400"
-                    aria-label="Possible spam token"
-                  >
-                    <AlertTriangle
-                      className="h-3 w-3"
-                      aria-hidden="true"
-                    />
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent side="top">
-                  Possible spam token
-                </TooltipContent>
-              </Tooltip>
-            )}
-            <div className="flex items-center gap-1 ml-auto flex-wrap justify-end">
+          </div>
+
+          {/* Row 2: name | total USD */}
+          <div className="mt-0.5 flex items-baseline gap-2 min-w-0">
+            <p className="text-xs text-muted-foreground truncate flex-1">
+              {token.name || ' '}
+            </p>
+            <span className="text-xs text-muted-foreground tabular-nums shrink-0">
+              {formatUsd(token.totalUsd)}
+            </span>
+          </div>
+
+          {/* Row 3: chain badges (wraps freely, doesn't compete with row 1) */}
+          {token.chains.length > 0 && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1">
               {visibleChains.map((slug) => (
                 <Badge
                   key={slug}
@@ -136,19 +153,7 @@ function TokenRow({
                 </Badge>
               )}
             </div>
-          </div>
-          <p className="text-xs text-muted-foreground truncate mt-0.5">
-            {token.name}
-          </p>
-        </div>
-
-        <div className="flex flex-col items-end shrink-0">
-          <span className="text-sm font-medium text-foreground tabular-nums">
-            {formatTokenAmount(token.totalAmount)}
-          </span>
-          <span className="text-xs text-muted-foreground tabular-nums">
-            {formatUsd(token.totalUsd)}
-          </span>
+          )}
         </div>
       </button>
     </li>
@@ -209,13 +214,27 @@ function TokenLogo({ logo, symbol }: TokenLogoProps): React.ReactElement {
 // ---------------------------------------------------------------------------
 
 /**
- * 3–4 char display abbreviation for a chain slug.
- *
- * Derived deterministically from the slug (strip hyphens, capitalise, take up
- * to four chars). Cheaper than a hand-curated mapping and self-maintains as
- * `CHAINS` grows. Examples: `eth → Eth`, `polygon → Poly`, `zksync-era → Zksy`.
+ * Human-readable short label for a chain slug, with hand-tuned overrides for
+ * the chains where deterministic slicing produces ugly results
+ * (e.g. `zksync-era → "ZkSync"` reads better than `"Zksy"`).
  */
+const CHAIN_LABEL_OVERRIDES: Record<string, string> = {
+  eth: 'ETH',
+  polygon: 'POL',
+  bsc: 'BNB',
+  avalanche: 'AVAX',
+  arbitrum: 'ARB',
+  optimism: 'OP',
+  base: 'Base',
+  linea: 'Linea',
+  gnosis: 'Gnosis',
+  zora: 'Zora',
+  'zksync-era': 'zkSync',
+}
+
 function chainShortName(slug: string): string {
+  const override = CHAIN_LABEL_OVERRIDES[slug]
+  if (override) return override
   const compact = slug.replace(/-/g, '')
   if (compact.length === 0) return '?'
   return compact.charAt(0).toUpperCase() + compact.slice(1, 4)

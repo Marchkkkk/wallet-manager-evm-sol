@@ -86,6 +86,7 @@ export function useAggregatedData(): AggregatedData {
   const wallets = useWalletStore((s) => s.wallets)
   const tokenSearch = useUiStore((s) => s.tokenSearch)
   const disabledChains = useUiStore((s) => s.disabledChains)
+  const minUsdValue = useUiStore((s) => s.minUsdValue)
 
   return useMemo<AggregatedData>(() => {
     const buckets = new Map<string, AggregationBucket>()
@@ -183,14 +184,18 @@ export function useAggregatedData(): AggregatedData {
     })
 
     const q = tokenSearch.trim().toLowerCase()
-    const filteredTokens =
-      q === ''
-        ? tokens
-        : tokens.filter(
-            (t) =>
-              t.symbol.toLowerCase().includes(q) ||
-              t.name.toLowerCase().includes(q),
-          )
+    const filteredTokens = tokens.filter((t) => {
+      if (t.totalUsd < minUsdValue) return false
+      if (q !== '') {
+        if (
+          !t.symbol.toLowerCase().includes(q) &&
+          !t.name.toLowerCase().includes(q)
+        ) {
+          return false
+        }
+      }
+      return true
+    })
 
     const grandTotalUsd = filteredTokens.reduce(
       (sum, t) => sum + t.totalUsd,
@@ -212,5 +217,5 @@ export function useAggregatedData(): AggregatedData {
       walletChainsMap,
       walletsByToken,
     }
-  }, [wallets, tokenSearch, disabledChains])
+  }, [wallets, tokenSearch, disabledChains, minUsdValue])
 }

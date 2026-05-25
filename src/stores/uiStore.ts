@@ -19,6 +19,17 @@ export interface UiState {
    * empty — this flag only tracks user-driven opens for editing.
    */
   apiKeyDialogOpen: boolean
+  /**
+   * Minimum USD value to display. Tokens whose `usdValue` is strictly less
+   * than this threshold are hidden. Defaults to 0 (no filtering).
+   *
+   * Notes:
+   *   - Applies to both the center panel wallet cards and the right-panel
+   *     aggregated token list.
+   *   - Independent from `hideZeroBalances` — that one drops tokens with
+   *     amount=0 regardless of price.
+   */
+  minUsdValue: number
 }
 
 export interface UiActions {
@@ -34,6 +45,8 @@ export interface UiActions {
   setTokenSearch: (q: string) => void
   /** Imperatively show / hide the API-key dialog. */
   setApiKeyDialogOpen: (open: boolean) => void
+  /** Set minimum USD value threshold for filtering tokens. */
+  setMinUsdValue: (v: number) => void
 }
 
 export const useUiStore = create<UiState & UiActions>((set) => ({
@@ -44,6 +57,7 @@ export const useUiStore = create<UiState & UiActions>((set) => ({
   disabledChains: new Set<string>(),
   tokenSearch: '',
   apiKeyDialogOpen: false,
+  minUsdValue: 0,
 
   // --- actions ---
   setSortBy: (sortBy) => set({ sortBy }),
@@ -51,6 +65,8 @@ export const useUiStore = create<UiState & UiActions>((set) => ({
   selectToken: (selectedTokenKey) => set({ selectedTokenKey }),
   setTokenSearch: (tokenSearch) => set({ tokenSearch }),
   setApiKeyDialogOpen: (apiKeyDialogOpen) => set({ apiKeyDialogOpen }),
+  setMinUsdValue: (minUsdValue) =>
+    set({ minUsdValue: Number.isFinite(minUsdValue) && minUsdValue >= 0 ? minUsdValue : 0 }),
 
   toggleChain: (slug) =>
     set((state) => {

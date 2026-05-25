@@ -189,9 +189,26 @@ export function mapAlchemyToken(t: AlchemyToken): TokenBalance | null {
   if (rawDec === null || rawDec === '0') return null
 
   const meta = t.tokenMetadata ?? null
-  const decimals = typeof meta?.decimals === 'number' ? meta.decimals : 18
-  const symbol = meta?.symbol ?? ''
-  const name = meta?.name ?? ''
+  const isNative = t.tokenAddress === null
+
+  // For native tokens, Alchemy returns tokenMetadata with all-null fields
+  // (it doesn't know the chain's native symbol). Fall back to the chain
+  // registry so the UI shows ETH/POL/BNB/AVAX/xDAI instead of "Native".
+  const chain = chainByAlchemyNetwork[t.network as AlchemyNetwork]
+  const nativeFallback = isNative && chain
+    ? {
+        decimals: chain.nativeDecimals,
+        symbol: chain.nativeSymbol,
+        name: chain.nativeName,
+      }
+    : null
+
+  const decimals =
+    typeof meta?.decimals === 'number'
+      ? meta.decimals
+      : (nativeFallback?.decimals ?? 18)
+  const symbol = meta?.symbol ?? nativeFallback?.symbol ?? ''
+  const name = meta?.name ?? nativeFallback?.name ?? ''
   const logo = meta?.logo ?? null
 
   const usdEntry = t.tokenPrices?.find((p) => p.currency === 'usd')
@@ -206,7 +223,6 @@ export function mapAlchemyToken(t: AlchemyToken): TokenBalance | null {
   const usdValue =
     usdPrice !== null && Number.isFinite(amountNum) ? amountNum * usdPrice : 0
 
-  const isNative = t.tokenAddress === null
   const contractAddress = isNative
     ? NATIVE_TOKEN_SENTINEL
     : (t.tokenAddress as string)

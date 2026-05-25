@@ -20,20 +20,26 @@ export interface Chain {
   hex: string
   /** Network slug expected by the Alchemy Portfolio API (e.g. 'matic-mainnet'). */
   alchemyNetwork: string
+  /** Native token ticker for this chain (e.g. 'ETH', 'POL', 'BNB'). */
+  nativeSymbol: string
+  /** Native token display name (e.g. 'Ether', 'Polygon', 'BNB'). */
+  nativeName: string
+  /** Native token decimals — uniform 18 across our supported set. */
+  nativeDecimals: number
 }
 
 export const CHAINS = [
-  { slug: 'eth',         name: 'Ethereum',        hex: '0x1',      alchemyNetwork: 'eth-mainnet'    },
-  { slug: 'polygon',     name: 'Polygon',         hex: '0x89',     alchemyNetwork: 'matic-mainnet'  },
-  { slug: 'bsc',         name: 'BNB Smart Chain', hex: '0x38',     alchemyNetwork: 'bnb-mainnet'    },
-  { slug: 'avalanche',   name: 'Avalanche',       hex: '0xa86a',   alchemyNetwork: 'avax-mainnet'   },
-  { slug: 'arbitrum',    name: 'Arbitrum One',    hex: '0xa4b1',   alchemyNetwork: 'arb-mainnet'    },
-  { slug: 'optimism',    name: 'Optimism',        hex: '0xa',      alchemyNetwork: 'opt-mainnet'    },
-  { slug: 'base',        name: 'Base',            hex: '0x2105',   alchemyNetwork: 'base-mainnet'   },
-  { slug: 'linea',       name: 'Linea',           hex: '0xe708',   alchemyNetwork: 'linea-mainnet'  },
-  { slug: 'gnosis',      name: 'Gnosis',          hex: '0x64',     alchemyNetwork: 'gnosis-mainnet' },
-  { slug: 'zora',        name: 'Zora',            hex: '0x76adf1', alchemyNetwork: 'zora-mainnet'   },
-  { slug: 'zksync-era',  name: 'ZKsync Era',      hex: '0x144',    alchemyNetwork: 'zksync-mainnet' },
+  { slug: 'eth',         name: 'Ethereum',        hex: '0x1',      alchemyNetwork: 'eth-mainnet',    nativeSymbol: 'ETH',  nativeName: 'Ether',     nativeDecimals: 18 },
+  { slug: 'polygon',     name: 'Polygon',         hex: '0x89',     alchemyNetwork: 'matic-mainnet',  nativeSymbol: 'POL',  nativeName: 'Polygon',   nativeDecimals: 18 },
+  { slug: 'bsc',         name: 'BNB Smart Chain', hex: '0x38',     alchemyNetwork: 'bnb-mainnet',    nativeSymbol: 'BNB',  nativeName: 'BNB',       nativeDecimals: 18 },
+  { slug: 'avalanche',   name: 'Avalanche',       hex: '0xa86a',   alchemyNetwork: 'avax-mainnet',   nativeSymbol: 'AVAX', nativeName: 'Avalanche', nativeDecimals: 18 },
+  { slug: 'arbitrum',    name: 'Arbitrum One',    hex: '0xa4b1',   alchemyNetwork: 'arb-mainnet',    nativeSymbol: 'ETH',  nativeName: 'Ether',     nativeDecimals: 18 },
+  { slug: 'optimism',    name: 'Optimism',        hex: '0xa',      alchemyNetwork: 'opt-mainnet',    nativeSymbol: 'ETH',  nativeName: 'Ether',     nativeDecimals: 18 },
+  { slug: 'base',        name: 'Base',            hex: '0x2105',   alchemyNetwork: 'base-mainnet',   nativeSymbol: 'ETH',  nativeName: 'Ether',     nativeDecimals: 18 },
+  { slug: 'linea',       name: 'Linea',           hex: '0xe708',   alchemyNetwork: 'linea-mainnet',  nativeSymbol: 'ETH',  nativeName: 'Ether',     nativeDecimals: 18 },
+  { slug: 'gnosis',      name: 'Gnosis',          hex: '0x64',     alchemyNetwork: 'gnosis-mainnet', nativeSymbol: 'xDAI', nativeName: 'xDAI',      nativeDecimals: 18 },
+  { slug: 'zora',        name: 'Zora',            hex: '0x76adf1', alchemyNetwork: 'zora-mainnet',   nativeSymbol: 'ETH',  nativeName: 'Ether',     nativeDecimals: 18 },
+  { slug: 'zksync-era',  name: 'ZKsync Era',      hex: '0x144',    alchemyNetwork: 'zksync-mainnet', nativeSymbol: 'ETH',  nativeName: 'Ether',     nativeDecimals: 18 },
 ] as const satisfies readonly Chain[]
 
 export type ChainSlug = (typeof CHAINS)[number]['slug']

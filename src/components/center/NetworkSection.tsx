@@ -1,6 +1,7 @@
 import type { NetworkData } from '@/types'
 import { formatUsd } from '@/lib/format'
 import { TokenRow } from '@/components/center/TokenRow'
+import { useUiStore } from '@/stores/uiStore'
 
 interface NetworkSectionProps {
   network: NetworkData
@@ -12,20 +13,26 @@ interface NetworkSectionProps {
  * One chain's section inside a `WalletCard`.
  *
  * Renders a small header (dot + chain name + chain USD total) and the chain's
- * tokens, sorted by `usdValue` desc. When `hideZero` is true, zero-amount
- * tokens are filtered out, and an empty section returns `null` so it doesn't
- * render an awkward bare header.
+ * tokens, sorted by `usdValue` desc. Filters applied (in order):
+ *   1. `hideZero` — drop tokens with `amountRaw === '0'`
+ *   2. `minUsdValue` from uiStore — drop tokens worth less than the threshold
+ *
+ * If both filters combined leave the section empty AND `hideZero` is true,
+ * the section returns `null` so it doesn't render an awkward bare header.
  */
 export function NetworkSection({
   network,
   hideZero,
 }: NetworkSectionProps): React.ReactElement | null {
+  const minUsdValue = useUiStore((s) => s.minUsdValue)
+
   const tokens = network.tokens
     .filter((t) => !hideZero || t.amountRaw !== '0')
+    .filter((t) => t.usdValue >= minUsdValue)
     .slice()
     .sort((a, b) => b.usdValue - a.usdValue)
 
-  if (hideZero && tokens.length === 0) return null
+  if (tokens.length === 0 && (hideZero || minUsdValue > 0)) return null
 
   return (
     <section

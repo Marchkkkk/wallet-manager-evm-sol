@@ -284,8 +284,14 @@ describe('AggregatedTokenList', () => {
     renderRight(<AggregatedTokenList />)
     const options = screen.getAllByRole('option')
     expect(options).toHaveLength(2)
-    expect(within(options[0] as HTMLElement).getByText('ETH')).toBeInTheDocument()
-    expect(within(options[1] as HTMLElement).getByText('USDC')).toBeInTheDocument()
+    // ETH appears twice in each row (token symbol + chain badge label
+    // override) — assert via `getAllByText` and require at least one match.
+    expect(
+      within(options[0] as HTMLElement).getAllByText('ETH').length,
+    ).toBeGreaterThan(0)
+    expect(
+      within(options[1] as HTMLElement).getAllByText('USDC').length,
+    ).toBeGreaterThan(0)
   })
 
   it('selects a token on click and deselects on a second click', async () => {
