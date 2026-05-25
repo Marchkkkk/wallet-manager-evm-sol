@@ -9,6 +9,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { SendForm, type SendDraft } from '@/components/send/SendForm'
+import { SenderHeader } from '@/components/send/SenderHeader'
 import { TransactionPreview } from '@/components/send/TransactionPreview'
 import {
   TransactionStatus,
@@ -90,6 +91,8 @@ export function SendDialog({
             Sign and broadcast a transfer from this wallet.
           </DialogDescription>
         </DialogHeader>
+
+        <SenderHeader wallet={wallet} />
 
         {step === 'form' && (
           <SendForm

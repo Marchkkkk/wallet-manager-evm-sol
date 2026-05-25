@@ -121,10 +121,16 @@ function makeWallet(): Wallet {
   }
 }
 
+function renderDialog(
+  ui: React.ReactElement,
+): ReturnType<typeof render> {
+  return render(<TooltipProvider>{ui}</TooltipProvider>)
+}
+
 describe('SendDialog', () => {
   it('renders SendForm in the form step when open', () => {
     const wallet = makeWallet()
-    render(
+    renderDialog(
       <SendDialog wallet={wallet} open onOpenChange={() => {}} />,
     )
     expect(screen.getByLabelText(/^chain$/i)).toBeInTheDocument()
@@ -136,7 +142,7 @@ describe('SendDialog', () => {
 
   it('is hidden when open is false', () => {
     const wallet = makeWallet()
-    render(
+    renderDialog(
       <SendDialog wallet={wallet} open={false} onOpenChange={() => {}} />,
     )
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -146,9 +152,13 @@ describe('SendDialog', () => {
     const user = userEvent.setup()
     const wallet = makeWallet()
     const onOpenChange = vi.fn<(open: boolean) => void>()
-    render(
+    renderDialog(
       <SendDialog wallet={wallet} open onOpenChange={onOpenChange} />,
     )
+    // Move focus away from any tooltip trigger that the dialog may have
+    // auto-focused (the SenderHeader's address button is a tooltip
+    // trigger; Escape on it dismisses the tooltip, not the dialog).
+    screen.getByLabelText(/^recipient$/i).focus()
     await user.keyboard('{Escape}')
     await waitFor(() => {
       expect(onOpenChange).toHaveBeenCalledWith(false)
@@ -157,7 +167,7 @@ describe('SendDialog', () => {
 
   it('shows the dialog title and description', () => {
     const wallet = makeWallet()
-    render(
+    renderDialog(
       <SendDialog wallet={wallet} open onOpenChange={() => {}} />,
     )
     expect(
@@ -166,6 +176,56 @@ describe('SendDialog', () => {
     expect(
       screen.getByText(/sign and broadcast a transfer/i),
     ).toBeInTheDocument()
+  })
+
+  it('renders the SenderHeader (From caption + total USD) in the form step', () => {
+    const wallet = makeWallet()
+    renderDialog(
+      <SendDialog wallet={wallet} open onOpenChange={() => {}} />,
+    )
+    // "From" caption — uppercase tracked text rendered by SenderHeader.
+    // (Only one "From" exists in the form step; TransactionPreview is not
+    // mounted yet.)
+    expect(screen.getByText(/^from$/i)).toBeInTheDocument()
+    // Total USD from the wallet ($3,000 per the fixture).
+    expect(screen.getByText('$3,000.00')).toBeInTheDocument()
+  })
+
+  it('keeps the SenderHeader visible after advancing to the preview step', async () => {
+    simulateNativeMock.mockResolvedValue({ ok: true, gas: 21000n })
+    estimateGasMock.mockResolvedValue({
+      gas: 21000n,
+      totalWei: 21000n,
+      mode: 'legacy',
+      gasPrice: 1n,
+    })
+
+    const user = userEvent.setup()
+    const wallet = makeWallet()
+    renderDialog(
+      <SendDialog wallet={wallet} open onOpenChange={() => {}} />,
+    )
+
+    const STRANGER = '0x2222222222222222222222222222222222222222'
+    await user.type(screen.getByLabelText(/^recipient$/i), STRANGER)
+    await user.type(screen.getByLabelText(/^amount$/i), '0.1')
+    await user.click(
+      screen.getByRole('button', { name: /next: preview/i }),
+    )
+
+    // Wait for the preview step (Confirm button is unique to that step).
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /^confirm$/i }),
+      ).toBeInTheDocument()
+    })
+
+    // In the preview step BOTH the SenderHeader and TransactionPreview
+    // render their own "From" label — assert ≥1 (i.e. the SenderHeader is
+    // still mounted). The wallet's total USD (rendered ONLY by
+    // SenderHeader at this scope) is the disambiguator.
+    expect(screen.getAllByText(/^from$/i).length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByText('$3,000.00')).toBeInTheDocument()
   })
 })
 
