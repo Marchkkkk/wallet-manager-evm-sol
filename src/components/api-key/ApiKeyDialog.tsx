@@ -28,14 +28,17 @@ interface ApiKeyDialogProps {
 }
 
 /**
- * Modal dialog for entering / editing the Alchemy API key.
+ * Modal dialog for entering / editing the third-party API keys.
  *
- * - Auto-opens when the Alchemy key is empty (required to fetch any data).
- * - Force-opens when `uiStore.apiKeyDialogOpen` is true (settings gear).
- * - When `open` / `onOpenChange` props are passed it acts controlled.
+ * Two fields:
+ *   - Alchemy key (REQUIRED) — drives the auto-open behaviour, gates Save,
+ *     and blocks dismiss until set. Used by every wallet-balance fetch.
+ *   - 0x key (OPTIONAL) — only consumed by the swap UI (Phase C). Empty 0x
+ *     never blocks anything; the field renders alongside but never auto-opens
+ *     this dialog on its own.
  *
  * Alchemy enforces an origin allowlist per-key on the dashboard, so we
- * surface that gotcha inline.
+ * surface that gotcha inline. 0x has no equivalent restriction.
  */
 export function ApiKeyDialog(
   props: ApiKeyDialogProps = {},
@@ -44,30 +47,40 @@ export function ApiKeyDialog(
   const setApiKey = useWalletStore((s) => s.setApiKey)
   const clearApiKey = useWalletStore((s) => s.clearApiKey)
 
+  const zeroExApiKey = useWalletStore((s) => s.zeroExApiKey)
+  const setZeroExApiKey = useWalletStore((s) => s.setZeroExApiKey)
+  const clearZeroExApiKey = useWalletStore((s) => s.clearZeroExApiKey)
+
   const apiKeyDialogOpen = useUiStore((s) => s.apiKeyDialogOpen)
   const setApiKeyDialogOpen = useUiStore((s) => s.setApiKeyDialogOpen)
 
-  const keyRequired = apiKey.trim() === ''
+  const alchemyRequired = apiKey.trim() === ''
   const isControlled = props.open !== undefined
   const open = isControlled
     ? props.open === true
-    : keyRequired || apiKeyDialogOpen
+    : alchemyRequired || apiKeyDialogOpen
 
-  const [localKey, setLocalKey] = React.useState<string>(apiKey)
-  const [showKey, setShowKey] = React.useState<boolean>(false)
+  const [localAlchemyKey, setLocalAlchemyKey] = React.useState<string>(apiKey)
+  const [localZeroExKey, setLocalZeroExKey] =
+    React.useState<string>(zeroExApiKey)
+  const [showAlchemyKey, setShowAlchemyKey] = React.useState<boolean>(false)
+  const [showZeroExKey, setShowZeroExKey] = React.useState<boolean>(false)
 
-  // Resync draft from the persisted store every time the dialog re-opens.
+  // Resync drafts from the persisted store every time the dialog re-opens.
   const prevOpenRef = React.useRef<boolean>(open)
   React.useEffect(() => {
     if (open && !prevOpenRef.current) {
-      setLocalKey(apiKey)
-      setShowKey(false)
+      setLocalAlchemyKey(apiKey)
+      setLocalZeroExKey(zeroExApiKey)
+      setShowAlchemyKey(false)
+      setShowZeroExKey(false)
     }
     prevOpenRef.current = open
-  }, [open, apiKey])
+  }, [open, apiKey, zeroExApiKey])
 
-  const trimmedKey = localKey.trim()
-  const canSave = trimmedKey.length > 0
+  const trimmedAlchemyKey = localAlchemyKey.trim()
+  const trimmedZeroExKey = localZeroExKey.trim()
+  const canSave = trimmedAlchemyKey.length > 0
 
   const closeDialog = React.useCallback((): void => {
     if (!isControlled) setApiKeyDialogOpen(false)
@@ -75,8 +88,8 @@ export function ApiKeyDialog(
   }, [isControlled, setApiKeyDialogOpen, props])
 
   const handleOpenChange = (next: boolean): void => {
-    if (!next && keyRequired) {
-      // Hard-block dismiss until a key is saved.
+    if (!next && alchemyRequired) {
+      // Hard-block dismiss until an Alchemy key is saved. 0x stays optional.
       return
     }
     if (!isControlled) setApiKeyDialogOpen(next)
@@ -85,35 +98,56 @@ export function ApiKeyDialog(
 
   const handleSave = (): void => {
     if (!canSave) return
-    setApiKey(trimmedKey)
-    toast.success('Alchemy API key saved')
+
+    const previousZeroEx = zeroExApiKey
+    setApiKey(trimmedAlchemyKey)
+    setZeroExApiKey(trimmedZeroExKey)
+
+    const hasZeroEx = trimmedZeroExKey.length > 0
+    const hadZeroExBefore = previousZeroEx.length > 0
+
+    if (hasZeroEx && !hadZeroExBefore) {
+      // User just added a 0x key — call out that swap is now unlocked.
+      toast.success('0x key saved — swap enabled')
+    } else if (hasZeroEx) {
+      toast.success('API keys saved')
+    } else {
+      toast.success('Alchemy key saved (swap disabled until 0x key added)')
+    }
+
     closeDialog()
   }
 
-  const handleClear = (): void => {
+  const handleClearAlchemy = (): void => {
     clearApiKey()
-    setLocalKey('')
+    setLocalAlchemyKey('')
+  }
+
+  const handleClearZeroEx = (): void => {
+    clearZeroExApiKey()
+    setLocalZeroExKey('')
   }
 
   const guardDismiss = (e: Event): void => {
-    if (keyRequired) e.preventDefault()
+    if (alchemyRequired) e.preventDefault()
   }
 
-  const hasSavedKey = apiKey.length > 0
+  const hasSavedAlchemy = apiKey.length > 0
+  const hasSavedZeroEx = zeroExApiKey.length > 0
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
         className="sm:max-w-md"
-        showCloseButton={!keyRequired}
+        showCloseButton={!alchemyRequired}
         onEscapeKeyDown={guardDismiss}
         onInteractOutside={guardDismiss}
         onPointerDownOutside={guardDismiss}
       >
         <DialogHeader>
-          <DialogTitle>Alchemy API Key</DialogTitle>
+          <DialogTitle>API Keys</DialogTitle>
           <DialogDescription>
-            Required to fetch wallet balances across all supported chains.
+            Required: Alchemy. Optional: 0x (only needed for swaps).
           </DialogDescription>
         </DialogHeader>
 
@@ -138,29 +172,49 @@ export function ApiKeyDialog(
                 add <span className="font-mono text-foreground">http://localhost:5173</span> to
                 Allowed Origins.
               </li>
+              <li>
+                For swaps: add a 0x API key from{' '}
+                <span className="font-mono text-foreground">dashboard.0x.org</span>{' '}
+                (optional).
+              </li>
             </ol>
           </div>
 
           <ApiKeyField
             id="alchemy-api-key"
-            label="API key"
+            label="Alchemy API key"
             required
             placeholder="alch_..."
             helper="If wallets show $0.00 with no errors, open the browser console — diagnostic logs will tell you which network failed."
-            value={localKey}
-            onChange={setLocalKey}
-            show={showKey}
-            onToggleShow={() => setShowKey((v) => !v)}
+            value={localAlchemyKey}
+            onChange={setLocalAlchemyKey}
+            show={showAlchemyKey}
+            onToggleShow={() => setShowAlchemyKey((v) => !v)}
             providerUrl="https://dashboard.alchemy.com"
             providerLinkLabel="Get a free key at dashboard.alchemy.com"
-            onClear={hasSavedKey ? handleClear : undefined}
+            onClear={hasSavedAlchemy ? handleClearAlchemy : undefined}
+          />
+
+          <ApiKeyField
+            id="zerox-api-key"
+            label="0x API key"
+            required={false}
+            placeholder="0x-..."
+            helper="Only needed if you intend to swap tokens. Get a free key at dashboard.0x.org."
+            value={localZeroExKey}
+            onChange={setLocalZeroExKey}
+            show={showZeroExKey}
+            onToggleShow={() => setShowZeroExKey((v) => !v)}
+            providerUrl="https://dashboard.0x.org/apps"
+            providerLinkLabel="Get a free key at dashboard.0x.org"
+            onClear={hasSavedZeroEx ? handleClearZeroEx : undefined}
           />
         </div>
 
         <DialogFooter>
           <Button
             variant="outline"
-            disabled={keyRequired}
+            disabled={alchemyRequired}
             onClick={() => handleOpenChange(false)}
           >
             Cancel
@@ -176,7 +230,7 @@ export function ApiKeyDialog(
 
 /**
  * Settings gear icon button — opens the API-key dialog manually so the
- * user can edit the key after it's been saved.
+ * user can edit either key after they've been saved.
  */
 export function SettingsTrigger(): React.ReactElement {
   const setApiKeyDialogOpen = useUiStore((s) => s.setApiKeyDialogOpen)
@@ -241,6 +295,14 @@ function ApiKeyField({
             </span>
           )}
           {required && <span className="sr-only"> (required)</span>}
+          {!required && (
+            <span
+              className="ml-1.5 inline-flex items-center rounded border border-muted-foreground/30 px-1 py-px text-[10px] uppercase tracking-wide text-muted-foreground"
+              aria-label="optional"
+            >
+              optional
+            </span>
+          )}
         </span>
       </Label>
 
@@ -267,7 +329,7 @@ function ApiKeyField({
         <button
           type="button"
           onClick={onToggleShow}
-          aria-label={show ? 'Hide key' : 'Show key'}
+          aria-label={show ? `Hide ${label}` : `Show ${label}`}
           aria-pressed={show}
           className={cn(
             'absolute right-1 top-1/2 inline-flex h-6 w-6 -translate-y-1/2',
