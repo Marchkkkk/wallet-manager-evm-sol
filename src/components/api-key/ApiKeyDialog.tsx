@@ -118,12 +118,35 @@ export function ApiKeyDialog(
         </DialogHeader>
 
         <div className="flex flex-col gap-4">
+          <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs">
+            <p className="mb-1 font-medium text-amber-200">
+              First-time setup checklist (Alchemy dashboard)
+            </p>
+            <ol className="list-decimal space-y-0.5 pl-4 text-muted-foreground">
+              <li>
+                Create an app with the{' '}
+                <span className="font-mono text-foreground">Data API</span> product
+                enabled.
+              </li>
+              <li>
+                In the app's <span className="font-medium text-foreground">Networks</span> tab,
+                enable all 12 chains: Ethereum, Polygon, BNB, Avalanche, Arbitrum,
+                Optimism, Base, Linea, Gnosis, Ronin, Monad, ZKsync Mainnet.
+              </li>
+              <li>
+                In the <span className="font-medium text-foreground">Security</span> tab,
+                add <span className="font-mono text-foreground">http://localhost:5173</span> to
+                Allowed Origins.
+              </li>
+            </ol>
+          </div>
+
           <ApiKeyField
             id="alchemy-api-key"
             label="API key"
             required
             placeholder="alch_..."
-            helper="Configure your dev origin in Alchemy dashboard → Apps → Security → Allowed Origins."
+            helper="If wallets show $0.00 with no errors, open the browser console — diagnostic logs will tell you which network failed."
             value={localKey}
             onChange={setLocalKey}
             show={showKey}

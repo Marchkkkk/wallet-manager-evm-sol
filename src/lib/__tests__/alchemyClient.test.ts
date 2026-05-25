@@ -389,9 +389,8 @@ describe('fetchPortfolioForWallets — auth errors', () => {
 
 describe('fetchPortfolioForWallets — rate-limit / abort / empty inputs', () => {
   it('429 → throws AlchemyError with isRateLimit=true', async () => {
-    // 429 isn't isAuth; per-batch error path swallows it, leaving the wallet
-    // with empty NetworkData. So we assert via console.warn AND verify the
-    // result map shape rather than re-throwing.
+    // New behavior: ALL batch errors propagate (no silent swallow), so users
+    // see meaningful failures instead of confusing "success with $0.00" cards.
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     server.use(
       ...makeAlchemyHandlers({
@@ -403,21 +402,16 @@ describe('fetchPortfolioForWallets — rate-limit / abort / empty inputs', () =>
       }),
     )
 
-    const result = await fetchPortfolioForWallets({
-      addresses: [TEST_ADDRESS],
-      apiKey: TEST_API_KEY,
-    })
+    await expect(
+      fetchPortfolioForWallets({
+        addresses: [TEST_ADDRESS],
+        apiKey: TEST_API_KEY,
+      }),
+    ).rejects.toMatchObject({ status: 429, isRateLimit: true })
 
-    // 429 is per-batch-swallowed; wallet gets an empty skeleton.
-    const entry = result.get(TEST_ADDRESS.toLowerCase())
-    expect(entry).toHaveLength(CHAINS.length)
-    for (const nd of entry ?? []) {
-      expect(nd.tokens).toEqual([])
-    }
+    // The warning still fires; apiKey must never appear in it.
     expect(warnSpy).toHaveBeenCalled()
     const warned = warnSpy.mock.calls.flat().join(' ')
-    // The AlchemyError that was created inside postPortfolio is recoverable
-    // and exposes `isRateLimit=true`; the warning surface includes its message.
     expect(warned).toContain('Too Many Requests')
     expect(warned).not.toContain(TEST_API_KEY)
   })
@@ -457,25 +451,27 @@ describe('fetchPortfolioForWallets — rate-limit / abort / empty inputs', () =>
     const ctrl = new AbortController()
     ctrl.abort()
 
-    // Per-batch errors are swallowed → no throw, but no successful tokens
-    // either. We assert via console.warn.
+    // New behavior: aborts propagate as AlchemyError (wrapping the
+    // underlying DOMException). React Query understands the rejection and
+    // will retry as appropriate.
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
-    const result = await fetchPortfolioForWallets({
-      addresses: [TEST_ADDRESS],
-      apiKey: TEST_API_KEY,
-      signal: ctrl.signal,
-    })
+    await expect(
+      fetchPortfolioForWallets({
+        addresses: [TEST_ADDRESS],
+        apiKey: TEST_API_KEY,
+        signal: ctrl.signal,
+      }),
+    ).rejects.toBeInstanceOf(AlchemyError)
 
-    const entry = result.get(TEST_ADDRESS.toLowerCase())
-    expect(entry).toHaveLength(CHAINS.length)
-    for (const nd of entry ?? []) {
-      expect(nd.tokens).toEqual([])
-    }
     expect(warnSpy).toHaveBeenCalled()
   })
 
-  it('per-batch failure isolation: 5 wallets, second batch 500 → first 3 succeed, last 2 empty', async () => {
+  it('batch failure propagates: 5 wallets, second batch 500 → whole call rejects', async () => {
+    // Design change: per-batch errors no longer silently produce empty
+    // skeletons (that hid real misconfigurations as $0.00 wallets). Any
+    // batch failure now propagates so the bridge can mark affected wallets
+    // as 'error' with a user-visible message.
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     server.use(
       ...makeAlchemyHandlers({
@@ -519,32 +515,16 @@ describe('fetchPortfolioForWallets — rate-limit / abort / empty inputs', () =>
       '0x5555555555555555555555555555555555555555',
     ]
 
-    const result = await fetchPortfolioForWallets({
-      addresses: addrs,
-      apiKey: TEST_API_KEY,
-    })
-
-    expect(result.size).toBe(5)
-
-    // Wallet 1 got its ETH token mapped.
-    const w1 = result.get('0x1111111111111111111111111111111111111111')
-    const w1eth = w1?.find((n) => n.chainSlug === 'eth')
-    expect(w1eth?.tokens).toHaveLength(1)
-    expect(w1eth?.tokens[0]?.symbol).toBe('ETH')
-    expect(w1eth?.totalUsd).toBe(100)
-
-    // Wallets 4-5 (the failed batch) got empty NetworkData skeletons.
-    for (const a of [addrs[3]!, addrs[4]!]) {
-      const w = result.get(a.toLowerCase())
-      expect(w).toHaveLength(CHAINS.length)
-      for (const nd of w ?? []) {
-        expect(nd.tokens).toEqual([])
-        expect(nd.totalUsd).toBe(0)
-      }
-    }
+    await expect(
+      fetchPortfolioForWallets({
+        addresses: addrs,
+        apiKey: TEST_API_KEY,
+      }),
+    ).rejects.toMatchObject({ status: 500 })
 
     expect(warnSpy).toHaveBeenCalled()
     const warned = warnSpy.mock.calls.flat().join(' ')
+    expect(warned).toContain('boom')
     expect(warned).not.toContain(TEST_API_KEY)
   })
 

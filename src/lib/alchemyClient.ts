@@ -324,13 +324,12 @@ export async function fetchPortfolioForWallets(args: {
 
   const networks = ALCHEMY_NETWORKS as unknown as AlchemyNetwork[]
   const batches = chunk(addresses, ADDRESSES_PER_BATCH)
-  let authError: AlchemyError | null = null
+  let firstError: AlchemyError | null = null
 
   const tasks = batches.map((batch) =>
     alchemyLimit(async (): Promise<void> => {
-      // If an earlier batch already failed with an auth error, skip — we're
-      // about to re-throw it anyway.
-      if (authError) return
+      // If an earlier batch already failed, skip — we're about to re-throw.
+      if (firstError) return
 
       const collected: AlchemyToken[] = []
       let pageKey: string | undefined
@@ -350,42 +349,75 @@ export async function fetchPortfolioForWallets(args: {
           pageKey = nextKey
         }
       } catch (err) {
-        if (err instanceof AlchemyError && err.isAuth) {
-          // Auth errors are user-actionable; surface to the caller.
-          authError = err
-          return
+        // ALL errors propagate — auth (401/403), validation (400 "network
+        // not enabled"), rate limit (429), server (5xx). Silently swallowing
+        // produced confusing "success with $0.00" wallet cards that gave
+        // users no idea their Alchemy app was misconfigured.
+        if (err instanceof AlchemyError) {
+          if (!firstError) firstError = err
+        } else {
+          const msg = err instanceof Error ? err.message : String(err)
+          if (!firstError) firstError = new AlchemyError(msg, 0, null)
         }
-        // Per-batch failure: log and leave the affected wallets at their
-        // empty skeletons. Never log the apiKey.
         const reason = err instanceof Error ? err.message : String(err)
         const lower = batch.map((a) => a.toLowerCase()).join(',')
-        console.warn(
-          `[alchemy] batch [${lower}] failed: ${reason}`,
-        )
+        console.warn(`[alchemy] batch [${lower}] failed: ${reason}`)
         return
       }
 
       // Successful batch: route tokens to (address, network) → NetworkData.
+      let droppedUnknownNetwork = 0
+      let droppedTokenError = 0
+      let mappedCount = 0
+
       for (const t of collected) {
+        // Per-token error (e.g. network not enabled for this app)
+        if (t.error !== null) {
+          droppedTokenError++
+          console.warn(
+            `[alchemy] token error on ${t.network} for ${t.address}: ${t.error}`,
+          )
+          continue
+        }
+
         const addrLower = t.address.toLowerCase()
-        const networks = out.get(addrLower)
-        if (!networks) continue
+        const targetNetworks = out.get(addrLower)
+        if (!targetNetworks) continue
 
         const chain = chainByAlchemyNetwork[t.network as AlchemyNetwork]
-        if (!chain) continue
+        if (!chain) {
+          droppedUnknownNetwork++
+          console.warn(
+            `[alchemy] unknown network "${t.network}" — token dropped (add to chains.ts to support)`,
+          )
+          continue
+        }
 
-        const nd = networks.find((n) => n.chainSlug === chain.slug)
+        const nd = targetNetworks.find((n) => n.chainSlug === chain.slug)
         if (!nd) continue
 
         const mapped = mapAlchemyToken(t)
-        if (mapped !== null) nd.tokens.push(mapped)
+        if (mapped !== null) {
+          nd.tokens.push(mapped)
+          mappedCount++
+        }
+      }
+
+      if (mappedCount === 0 && collected.length > 0) {
+        console.warn(
+          `[alchemy] batch [${batch.map((a) => a.toLowerCase()).join(',')}]: received ${collected.length} entries but mapped 0 tokens (errors=${droppedTokenError}, unknown-networks=${droppedUnknownNetwork}). Check Alchemy dashboard → Networks tab.`,
+        )
+      } else if (mappedCount === 0 && collected.length === 0) {
+        console.info(
+          `[alchemy] batch [${batch.map((a) => a.toLowerCase()).join(',')}]: API returned 0 entries — wallets may genuinely be empty, OR networks are not enabled on your Alchemy app.`,
+        )
       }
     }),
   )
 
   await Promise.all(tasks)
 
-  if (authError) throw authError
+  if (firstError) throw firstError
 
   // Recompute totalUsd now that all tokens have landed.
   for (const networks of out.values()) {
