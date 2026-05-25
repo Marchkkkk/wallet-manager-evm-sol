@@ -5,6 +5,7 @@ import {
   ALL_CHAIN_SLUGS,
   CHAINS,
   NATIVE_TOKEN_SENTINEL,
+  SWAP_SUPPORTED_SLUGS,
   chainByAlchemyNetwork,
   chainBySlug,
 } from '@/lib/chains'
@@ -85,5 +86,54 @@ describe('chains registry', () => {
     expect(NATIVE_TOKEN_SENTINEL).toBe(
       '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
     )
+  })
+
+  it('every chain has chainId === parseInt(hex, 16)', () => {
+    for (const c of CHAINS) {
+      expect(c.chainId).toBe(parseInt(c.hex, 16))
+    }
+  })
+
+  it('every chain has a strictly positive blockTimeMs', () => {
+    for (const c of CHAINS) {
+      expect(typeof c.blockTimeMs).toBe('number')
+      expect(c.blockTimeMs).toBeGreaterThan(0)
+    }
+  })
+
+  it('every chain has an https:// explorerUrl', () => {
+    for (const c of CHAINS) {
+      expect(c.explorerUrl.startsWith('https://')).toBe(true)
+    }
+  })
+
+  it('supportsSwap is true exactly for the 8 0x-supported chains', () => {
+    const supported = new Set(
+      CHAINS.filter((c) => c.supportsSwap).map((c) => c.slug),
+    )
+    expect(supported).toEqual(
+      new Set([
+        'eth',
+        'polygon',
+        'bsc',
+        'avalanche',
+        'arbitrum',
+        'optimism',
+        'base',
+        'linea',
+      ]),
+    )
+
+    const unsupported = new Set(
+      CHAINS.filter((c) => !c.supportsSwap).map((c) => c.slug),
+    )
+    expect(unsupported).toEqual(new Set(['gnosis', 'zora', 'zksync-era']))
+  })
+
+  it('SWAP_SUPPORTED_SLUGS matches the supportsSwap=true subset', () => {
+    expect(new Set(SWAP_SUPPORTED_SLUGS)).toEqual(
+      new Set(CHAINS.filter((c) => c.supportsSwap).map((c) => c.slug)),
+    )
+    expect(SWAP_SUPPORTED_SLUGS.length).toBe(8)
   })
 })
