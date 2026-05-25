@@ -1,10 +1,11 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { SendForm, type SendDraft } from '@/components/send/SendForm'
 import type { NetworkData, TokenBalance, Wallet } from '@/types'
 import { NATIVE_TOKEN_SENTINEL } from '@/lib/chains'
+import { useWalletStore } from '@/stores/walletStore'
 
 vi.mock('sonner', () => ({
   toast: {
@@ -14,6 +15,24 @@ vi.mock('sonner', () => ({
     warning: vi.fn(),
   },
 }))
+
+// Smart-Max only mocks the helper we care about; all other txSender exports
+// pass through untouched so unrelated callers keep working.
+vi.mock('@/lib/txSender', async () => {
+  const actual =
+    await vi.importActual<typeof import('@/lib/txSender')>('@/lib/txSender')
+  return {
+    ...actual,
+    estimateNativeSendGasReserve: vi.fn(),
+  }
+})
+
+import { toast } from 'sonner'
+import { estimateNativeSendGasReserve } from '@/lib/txSender'
+
+const estimateReserveMock = vi.mocked(estimateNativeSendGasReserve)
+const toastErrorMock = vi.mocked(toast.error)
+const toastWarningMock = vi.mocked(toast.warning)
 
 // Radix DropdownMenu uses ResizeObserver — jsdom needs the stub.
 beforeAll(() => {
@@ -49,6 +68,18 @@ beforeAll(() => {
 
 afterEach(() => {
   cleanup()
+})
+
+beforeEach(() => {
+  localStorage.clear()
+  estimateReserveMock.mockReset()
+  toastErrorMock.mockClear()
+  toastWarningMock.mockClear()
+  useWalletStore.setState({
+    apiKey: 'alch-test',
+    zeroExApiKey: '',
+    wallets: [],
+  })
 })
 
 const OWNER = '0x1111111111111111111111111111111111111111'
@@ -221,18 +252,31 @@ describe('SendForm — token dropdown', () => {
 })
 
 describe('SendForm — amount validation', () => {
-  it('Max button fills the amount with the token balance', async () => {
+  it('Max button on an ERC-20 fills the amount with the full token balance', async () => {
     const user = userEvent.setup()
     const wallet = makeWallet([
-      makeNetwork('eth', 'Ethereum', [makeNative({ amount: '2.345' })]),
+      makeNetwork('eth', 'Ethereum', [
+        makeNative({ amount: '5' }),
+        makeErc20({ amount: '123.456' }),
+      ]),
     ])
     render(<SendForm wallet={wallet} onNext={() => {}} />)
+
+    // Switch the token to the ERC-20 (USDC) — Max on native triggers the
+    // gas-reserve path which we cover in a dedicated suite below.
+    await user.click(screen.getByRole('button', { name: /select token/i }))
+    await user.click(
+      await screen.findByRole('menuitem', { name: /USDC/i }),
+    )
+
     await user.click(
       screen.getByRole('button', { name: /set amount to max balance/i }),
     )
     expect(
       (screen.getByLabelText(/^amount$/i) as HTMLInputElement).value,
-    ).toBe('2.345')
+    ).toBe('123.456')
+    // No gas-reserve call expected for ERC-20 Max.
+    expect(estimateReserveMock).not.toHaveBeenCalled()
   })
 
   it('amount > balance shows an error and disables Next', async () => {
@@ -382,5 +426,211 @@ describe('SendForm — token dropdown content shows balance', () => {
     if (eth) {
       expect(within(eth).getByText('1.5')).toBeInTheDocument()
     }
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Smart-Max — native token paths
+// ---------------------------------------------------------------------------
+//
+// For the native token, "Max" MUST reserve gas. The exercise plan:
+//   1. Mock estimateNativeSendGasReserve to return a predictable wei amount.
+//   2. Click Max → assert the amount = balance − reserve and the visible
+//      info note carries the reserved-amount text.
+//   3. Verify the note clears on chain change, token change, and manual
+//      amount edits.
+//   4. Cover the two failure modes: balance ≤ reserve and helper rejection.
+//
+// All numbers stay in raw wei (BigInt) inside the math; the assertions
+// re-derive expected human strings via `formatUnits` for clarity.
+
+const ETH_DECIMALS = 18
+
+describe('SendForm — smart Max on native tokens', () => {
+  it('subtracts the gas reserve from the balance and shows the info note', async () => {
+    const user = userEvent.setup()
+    // Reserve: 0.001 ETH (a comfortable round number, well below balance).
+    const RESERVE_WEI = 10n ** 15n
+    estimateReserveMock.mockResolvedValue({
+      totalWei: RESERVE_WEI,
+      mode: 'eip1559',
+    })
+
+    const wallet = makeWallet([
+      makeNetwork('eth', 'Ethereum', [
+        // Balance: 1.5 ETH → expect 1.499 ETH filled.
+        makeNative({
+          amount: '1.5',
+          amountRaw: (15n * 10n ** (BigInt(ETH_DECIMALS) - 1n)).toString(),
+        }),
+      ]),
+    ])
+    render(<SendForm wallet={wallet} onNext={() => {}} />)
+
+    await user.click(
+      screen.getByRole('button', { name: /set amount to max balance/i }),
+    )
+
+    // 1.5 ETH − 0.001 ETH = 1.499 ETH
+    await waitFor(() => {
+      expect(
+        (screen.getByLabelText(/^amount$/i) as HTMLInputElement).value,
+      ).toBe('1.499')
+    })
+
+    // Visible info note carries the reserved amount + native symbol.
+    const note = await screen.findByRole('note')
+    expect(note.textContent ?? '').toMatch(/reserved/i)
+    expect(note.textContent ?? '').toMatch(/0\.001/)
+    expect(note.textContent ?? '').toMatch(/ETH/)
+
+    // Helper was invoked with the active chain + the api key.
+    expect(estimateReserveMock).toHaveBeenCalledTimes(1)
+    expect(estimateReserveMock).toHaveBeenCalledWith({
+      slug: 'eth',
+      alchemyApiKey: 'alch-test',
+    })
+  })
+
+  it('clears the info note when the chain changes', async () => {
+    const user = userEvent.setup()
+    estimateReserveMock.mockResolvedValue({
+      totalWei: 10n ** 15n,
+      mode: 'eip1559',
+    })
+
+    const wallet = makeWallet([
+      makeNetwork('eth', 'Ethereum', [makeNative({ amount: '1' })]),
+      makeNetwork('polygon', 'Polygon', [
+        makeNative({ symbol: 'POL', name: 'Polygon', amount: '10' }),
+      ]),
+    ])
+    render(<SendForm wallet={wallet} onNext={() => {}} />)
+
+    await user.click(
+      screen.getByRole('button', { name: /set amount to max balance/i }),
+    )
+    expect(await screen.findByRole('note')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /select chain/i }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Polygon' }))
+
+    await waitFor(() => {
+      expect(screen.queryByRole('note')).toBeNull()
+    })
+  })
+
+  it('clears the info note when the token changes', async () => {
+    const user = userEvent.setup()
+    estimateReserveMock.mockResolvedValue({
+      totalWei: 10n ** 15n,
+      mode: 'eip1559',
+    })
+
+    const wallet = makeWallet([
+      makeNetwork('eth', 'Ethereum', [makeNative({ amount: '1' }), makeErc20()]),
+    ])
+    render(<SendForm wallet={wallet} onNext={() => {}} />)
+
+    await user.click(
+      screen.getByRole('button', { name: /set amount to max balance/i }),
+    )
+    expect(await screen.findByRole('note')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /select token/i }))
+    await user.click(await screen.findByRole('menuitem', { name: /USDC/i }))
+
+    await waitFor(() => {
+      expect(screen.queryByRole('note')).toBeNull()
+    })
+  })
+
+  it('clears the info note when the user manually edits the amount', async () => {
+    const user = userEvent.setup()
+    estimateReserveMock.mockResolvedValue({
+      totalWei: 10n ** 15n,
+      mode: 'eip1559',
+    })
+
+    const wallet = makeWallet([
+      makeNetwork('eth', 'Ethereum', [makeNative({ amount: '1' })]),
+    ])
+    render(<SendForm wallet={wallet} onNext={() => {}} />)
+
+    await user.click(
+      screen.getByRole('button', { name: /set amount to max balance/i }),
+    )
+    expect(await screen.findByRole('note')).toBeInTheDocument()
+
+    await user.clear(screen.getByLabelText(/^amount$/i))
+    await user.type(screen.getByLabelText(/^amount$/i), '0.5')
+
+    expect(screen.queryByRole('note')).toBeNull()
+  })
+
+  it('handles a balance below the gas reserve with amount=0 and an error toast', async () => {
+    const user = userEvent.setup()
+    // Reserve: 0.001 ETH; balance: 0.0001 ETH → can't even pay gas.
+    estimateReserveMock.mockResolvedValue({
+      totalWei: 10n ** 15n,
+      mode: 'eip1559',
+    })
+
+    const wallet = makeWallet([
+      makeNetwork('eth', 'Ethereum', [
+        makeNative({ amount: '0.0001', amountRaw: (10n ** 14n).toString() }),
+      ]),
+    ])
+    render(<SendForm wallet={wallet} onNext={() => {}} />)
+
+    await user.click(
+      screen.getByRole('button', { name: /set amount to max balance/i }),
+    )
+
+    await waitFor(() => {
+      expect(
+        (screen.getByLabelText(/^amount$/i) as HTMLInputElement).value,
+      ).toBe('0')
+    })
+    expect(toastErrorMock).toHaveBeenCalledTimes(1)
+    expect(
+      String(toastErrorMock.mock.calls[0]?.[0] ?? '').toLowerCase(),
+    ).toContain('balance too low')
+    // No info note in this branch — the toast IS the message.
+    expect(screen.queryByRole('note')).toBeNull()
+  })
+
+  it('falls back to a 1% buffer + warning toast when the gas helper rejects', async () => {
+    const user = userEvent.setup()
+    estimateReserveMock.mockRejectedValue(new Error('rpc unavailable'))
+
+    const wallet = makeWallet([
+      makeNetwork('eth', 'Ethereum', [
+        makeNative({
+          amount: '1',
+          amountRaw: (10n ** BigInt(ETH_DECIMALS)).toString(),
+        }),
+      ]),
+    ])
+    render(<SendForm wallet={wallet} onNext={() => {}} />)
+
+    await user.click(
+      screen.getByRole('button', { name: /set amount to max balance/i }),
+    )
+
+    // 1 ETH * 99% = 0.99 ETH.
+    await waitFor(() => {
+      expect(
+        (screen.getByLabelText(/^amount$/i) as HTMLInputElement).value,
+      ).toBe('0.99')
+    })
+
+    expect(toastWarningMock).toHaveBeenCalledTimes(1)
+    expect(
+      String(toastWarningMock.mock.calls[0]?.[0] ?? '').toLowerCase(),
+    ).toContain('1% buffer')
+
+    const note = await screen.findByRole('note')
+    expect(note.textContent ?? '').toMatch(/1% buffer/i)
   })
 })

@@ -1,10 +1,15 @@
 import * as React from 'react'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, Info } from 'lucide-react'
+import { formatUnits, parseUnits } from 'viem'
+import { toast } from 'sonner'
 
 import type { NetworkData, TokenBalance, Wallet } from '@/types'
-import { NATIVE_TOKEN_SENTINEL } from '@/lib/chains'
+import type { ChainSlug } from '@/lib/chains'
+import { NATIVE_TOKEN_SENTINEL, chainBySlug } from '@/lib/chains'
 import { isValidAddress, normalizeAddress } from '@/lib/address'
 import { formatTokenAmount } from '@/lib/format'
+import { estimateNativeSendGasReserve } from '@/lib/txSender'
+import { useWalletStore } from '@/stores/walletStore'
 import { cn } from '@/lib/utils'
 
 import { Button } from '@/components/ui/button'
@@ -198,6 +203,27 @@ export function SendForm({
     Number.isFinite(tokenBalanceNumber) &&
     amountParsed.value > tokenBalanceNumber
 
+  // --- Smart-Max state ---
+  //
+  // `maxLoading` debounces the Max click while we hit the RPC for a live
+  // gas-price quote. `gasReserveNote` is a user-visible string explaining
+  // how much native we held back so the user understands why "Max" didn't
+  // fill the whole balance. Both are deliberately LOCAL — no store/uiStore
+  // plumbing — and clear themselves out as soon as the user changes
+  // chain/token or edits the amount manually.
+  const [maxLoading, setMaxLoading] = React.useState<boolean>(false)
+  const [gasReserveNote, setGasReserveNote] = React.useState<string | null>(
+    null,
+  )
+
+  // Clear the note whenever the user pivots the chain/token away from the
+  // one the reservation was computed against.
+  React.useEffect(() => {
+    setGasReserveNote(null)
+  }, [chainSlug, tokenKey])
+
+  const alchemyApiKey = useWalletStore((s) => s.apiKey)
+
   // ---------------------------------------------------------------------
   // Final validity (drives the Next button)
   // ---------------------------------------------------------------------
@@ -222,9 +248,87 @@ export function SendForm({
     })
   }
 
-  const handleMax = (): void => {
+  /**
+   * Set the amount to the full available balance.
+   *
+   * For ERC-20 tokens this is a straight `setAmount(balance)` — gas is paid
+   * in the chain's native, NOT the token, so there's nothing to reserve.
+   *
+   * For NATIVE tokens we MUST hold back enough wei for the transfer's gas
+   * itself, otherwise the resulting transaction reverts with insufficient
+   * funds. We call {@link estimateNativeSendGasReserve} for a live quote,
+   * subtract it from the balance (in raw wei to avoid float drift), and
+   * publish a visible `gasReserveNote` so the user understands why the
+   * filled amount is short of their full balance.
+   *
+   * Failure modes:
+   *   - balance ≤ reserve → can't even pay gas: amount='0', error toast,
+   *     note cleared (the toast IS the message in that case)
+   *   - RPC error → 1% fallback buffer + warning toast + note
+   */
+  const handleMax = async (): Promise<void> => {
     if (selectedToken === null) return
-    setAmount(selectedToken.amount)
+
+    // ERC-20: trivial path, preserve existing behaviour.
+    if (!selectedToken.isNative) {
+      setAmount(selectedToken.amount)
+      setGasReserveNote(null)
+      return
+    }
+
+    // Native: live gas-reserve quote.
+    const chainMeta = chainBySlug[chainSlug as ChainSlug]
+    if (!chainMeta) {
+      setAmount(selectedToken.amount)
+      setGasReserveNote(null)
+      return
+    }
+    const nativeDecimals = chainMeta.nativeDecimals
+    const nativeSymbol = chainMeta.nativeSymbol
+
+    // Parse the displayed balance to raw wei ONCE up-front; we use this
+    // for both the success path and the fallback path so the math is
+    // consistent.
+    let balanceWei: bigint
+    try {
+      balanceWei = parseUnits(selectedToken.amount, nativeDecimals)
+    } catch {
+      // Pathological balance string — fall back to the simple behaviour.
+      setAmount(selectedToken.amount)
+      setGasReserveNote(null)
+      return
+    }
+
+    setMaxLoading(true)
+    try {
+      const reserve = await estimateNativeSendGasReserve({
+        slug: chainSlug as ChainSlug,
+        alchemyApiKey,
+      })
+
+      if (balanceWei <= reserve.totalWei) {
+        // Even a 21k-gas tx would overdraw — refuse to fill.
+        setAmount('0')
+        setGasReserveNote(null)
+        toast.error('Balance too low to cover gas')
+        return
+      }
+
+      const maxAmountWei = balanceWei - reserve.totalWei
+      const reserveHuman = formatUnits(reserve.totalWei, nativeDecimals)
+      setAmount(formatUnits(maxAmountWei, nativeDecimals))
+      setGasReserveNote(
+        `Reserved ${formatTokenAmount(reserveHuman)} ${nativeSymbol} for gas`,
+      )
+    } catch {
+      // RPC blew up — degrade to a fixed 1% buffer.
+      const fallbackWei = (balanceWei * 99n) / 100n
+      setAmount(formatUnits(fallbackWei, nativeDecimals))
+      setGasReserveNote('Reserved 1% buffer for gas')
+      toast.warning("Couldn't fetch gas price; reserved 1% buffer")
+    } finally {
+      setMaxLoading(false)
+    }
   }
 
   const selectedChainName =
@@ -354,15 +458,19 @@ export function SendForm({
           {selectedToken !== null && (
             <button
               type="button"
-              onClick={handleMax}
+              onClick={() => {
+                void handleMax()
+              }}
+              disabled={maxLoading}
               className={cn(
                 'text-xs text-muted-foreground rounded px-1.5 py-0.5',
                 'hover:bg-muted hover:text-foreground transition-colors',
                 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                'disabled:opacity-50 disabled:cursor-not-allowed',
               )}
               aria-label="Set amount to max balance"
             >
-              Max
+              {maxLoading ? 'Max…' : 'Max'}
             </button>
           )}
         </div>
@@ -378,8 +486,19 @@ export function SendForm({
           aria-invalid={amount.trim() !== '' && (!amountParsed.ok || amountIsTooMuch)}
           onChange={(e) => {
             setAmount(e.target.value)
+            // Manual edit invalidates the previous Max calculation.
+            setGasReserveNote(null)
           }}
         />
+        {gasReserveNote !== null && (
+          <p
+            className="text-xs text-amber-200 mt-1 flex items-center gap-1"
+            role="note"
+          >
+            <Info className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{gasReserveNote}</span>
+          </p>
+        )}
         {amount.trim() !== '' && !amountParsed.ok && (
           <p className="text-destructive text-xs mt-1">
             Not a valid amount

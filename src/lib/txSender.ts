@@ -257,6 +257,36 @@ export async function estimateGasFee(args: {
 }
 
 /**
+ * Estimate the wei to RESERVE when filling the "Max" amount for a native
+ * token send. Standard ETH transfers use 21 000 gas — we multiply by the
+ * current per-gas price (EIP-1559 max fee where available, else legacy
+ * `gasPrice`) and apply a 20% safety buffer so a fee spike between estimate
+ * and broadcast still leaves room.
+ *
+ * The caller subtracts the returned `totalWei` from the user's native
+ * balance before parsing the resulting human-units string back into the
+ * amount field. `mode` is surfaced for diagnostics / future UI display.
+ *
+ * Implementation delegates to {@link estimateGasFee} so EIP-1559 vs legacy
+ * detection (and any future per-chain quirks) stay in one place.
+ */
+export async function estimateNativeSendGasReserve(args: {
+  slug: ChainSlug
+  alchemyApiKey: string
+}): Promise<{ totalWei: bigint; mode: 'eip1559' | 'legacy' }> {
+  // 21 000 = canonical gas budget for a plain native transfer (EIP-2200).
+  const NATIVE_TRANSFER_GAS = 21_000n
+  const estimate = await estimateGasFee({
+    slug: args.slug,
+    alchemyApiKey: args.alchemyApiKey,
+    gas: NATIVE_TRANSFER_GAS,
+  })
+  // 20% safety buffer on top of the live estimate.
+  const totalWei = (estimate.totalWei * 120n) / 100n
+  return { totalWei, mode: estimate.mode }
+}
+
+/**
  * Read `allowance(owner, spender)` on an ERC-20. Used by the swap path to
  * decide whether an approval tx is needed before the swap itself.
  */

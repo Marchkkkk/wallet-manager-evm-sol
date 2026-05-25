@@ -41,6 +41,7 @@ import type { Address } from '@/types'
 import { clearAll, setKey } from '@/lib/pkVault'
 import {
   estimateGasFee,
+  estimateNativeSendGasReserve,
   getErc20Allowance,
   humanizeViemError,
   sendErc20,
@@ -514,6 +515,106 @@ describe('estimateGasFee', () => {
     expect(res.gasPrice).toBe(0x77359400n)
     expect(res.maxFeePerGas).toBeUndefined()
     expect(res.totalWei).toBe(100_000n * 0x77359400n)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// estimateNativeSendGasReserve
+// ---------------------------------------------------------------------------
+
+describe('estimateNativeSendGasReserve', () => {
+  beforeAll(() => {
+    server = makeRpcServer()
+    server.listen({ onUnhandledRequest: 'error' })
+  })
+  afterEach(() => {
+    server.resetHandlers()
+  })
+  afterAll(() => {
+    server.close()
+  })
+
+  it('returns totalWei = 21_000 * maxFeePerGas * 1.2 on an EIP-1559 chain', async () => {
+    // Resolve the EIP-1559 fee independently via estimateGasFee so the
+    // assertion floats with whatever priority/base-fee viem picks from the
+    // default block — no magic numbers in the test.
+    const baseline = await estimateGasFee({
+      slug: 'eth',
+      alchemyApiKey: API_KEY,
+      gas: 21_000n,
+    })
+    expect(baseline.mode).toBe('eip1559')
+    expect(baseline.maxFeePerGas).toBeDefined()
+
+    const reserve = await estimateNativeSendGasReserve({
+      slug: 'eth',
+      alchemyApiKey: API_KEY,
+    })
+    expect(reserve.mode).toBe('eip1559')
+    // 20% buffer on top of the raw 21_000 * maxFeePerGas number.
+    expect(reserve.totalWei).toBe(
+      (21_000n * (baseline.maxFeePerGas ?? 0n) * 120n) / 100n,
+    )
+  })
+
+  it('falls back to legacy gasPrice when EIP-1559 is unavailable', async () => {
+    // Mirrors the legacy override from the estimateGasFee fallback test:
+    // a block WITHOUT baseFeePerGas trips Eip1559FeesNotSupported.
+    const LEGACY_GAS_PRICE = 0x77359400n // 2 gwei
+    server.use(
+      http.post(/g\.alchemy\.com\/v2\//, async ({ request }) => {
+        const body = (await request.json()) as JsonRpcBody
+        if (body.method === 'eth_getBlockByNumber') {
+          return HttpResponse.json({
+            jsonrpc: '2.0',
+            id: body.id,
+            result: {
+              number: '0x1',
+              hash: '0x' + '00'.repeat(32),
+              parentHash: '0x' + '00'.repeat(32),
+              nonce: '0x0000000000000000',
+              sha3Uncles: '0x' + '00'.repeat(32),
+              logsBloom: '0x' + '00'.repeat(256),
+              transactionsRoot: '0x' + '00'.repeat(32),
+              stateRoot: '0x' + '00'.repeat(32),
+              receiptsRoot: '0x' + '00'.repeat(32),
+              miner: '0x' + '00'.repeat(20),
+              difficulty: '0x0',
+              totalDifficulty: '0x0',
+              extraData: '0x',
+              size: '0x0',
+              gasLimit: '0x1c9c380',
+              gasUsed: '0x0',
+              timestamp: '0x0',
+              uncles: [],
+              transactions: [],
+              // NO baseFeePerGas → pre-1559 block.
+            },
+          })
+        }
+        if (body.method === 'eth_gasPrice') {
+          return HttpResponse.json({
+            jsonrpc: '2.0',
+            id: body.id,
+            result: `0x${LEGACY_GAS_PRICE.toString(16)}`,
+          })
+        }
+        return HttpResponse.json({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: '0x0',
+        })
+      }),
+    )
+
+    const reserve = await estimateNativeSendGasReserve({
+      slug: 'eth',
+      alchemyApiKey: API_KEY,
+    })
+    expect(reserve.mode).toBe('legacy')
+    expect(reserve.totalWei).toBe(
+      (21_000n * LEGACY_GAS_PRICE * 120n) / 100n,
+    )
   })
 })
 
