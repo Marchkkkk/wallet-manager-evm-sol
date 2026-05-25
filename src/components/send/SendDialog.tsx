@@ -9,6 +9,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { SendForm, type SendDraft } from '@/components/send/SendForm'
+import { TransactionPreview } from '@/components/send/TransactionPreview'
 
 export interface SendDialogProps {
   /** The signer wallet. MUST satisfy `wallet.canSign === true`. */
@@ -71,8 +72,17 @@ export function SendDialog({
           />
         )}
 
-        {step === 'preview' && (
-          <p className="text-sm text-muted-foreground">Preview coming…</p>
+        {step === 'preview' && draft !== null && (
+          <TransactionPreview
+            wallet={wallet}
+            draft={draft}
+            onBack={() => {
+              setStep('form')
+            }}
+            onConfirm={() => {
+              setStep('status')
+            }}
+          />
         )}
 
         {step === 'status' && (
