@@ -10,8 +10,7 @@ import {
   CardHeader,
 } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { AddressDisplay } from '@/components/shared/AddressDisplay'
-import { WalletCardSkeleton } from '@/components/shared/WalletCardSkeleton'
+import { Skeleton } from '@/components/ui/skeleton'
 import { WalletCardHeader } from '@/components/center/WalletCardHeader'
 import { NetworkSection } from '@/components/center/NetworkSection'
 import { SendDialog } from '@/components/send/SendDialog'
@@ -27,15 +26,20 @@ function tokenKey(symbol: string, name: string, decimals: number): string {
 }
 
 /**
- * Wallet card with three faces:
- *   - `pending` / `loading` → skeleton placeholder
- *   - `error`               → address header + error message + retry
- *   - `success`             → header + filtered/visible network sections
+ * Wallet card with three faces (always topped by `WalletCardHeader` so the
+ * Refresh affordance is reachable on every state):
+ *   - `pending` / `loading` → body skeleton placeholder
+ *   - `error`               → body error message + prominent Retry button
+ *   - `success`             → body filtered/visible network sections
  *
  * Filters applied in the success path:
  *   1. `uiStore.disabledChains` — skip networks whose slug is disabled
  *   2. `uiStore.selectedTokenKey` — when non-null, keep only networks that
  *      contain the focused token (matched by aggregation key)
+ *
+ * The error face keeps its own large Retry button alongside the header's
+ * compact Refresh — error is the one case where a more prominent CTA is
+ * worth the duplication.
  */
 export function WalletCard({ wallet }: WalletCardProps): React.ReactElement {
   const retryWallet = useWalletStore((s) => s.retryWallet)
@@ -62,35 +66,66 @@ export function WalletCard({ wallet }: WalletCardProps): React.ReactElement {
     })
   }, [wallet.data, disabledChains, selectedTokenKey])
 
+  // -------------------------- pending / loading --------------------------
   if (wallet.status === 'pending' || wallet.status === 'loading') {
-    return <WalletCardSkeleton />
-  }
-
-  if (wallet.status === 'error') {
     return (
-      <Card data-testid="wallet-card-error">
-        <CardHeader className="flex flex-row items-center justify-between gap-3">
-          <AddressDisplay address={wallet.address} size="base" />
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => retryWallet(wallet.address)}
-            aria-label={`Retry ${wallet.address}`}
-          >
-            <RotateCcw aria-hidden="true" />
-            Retry
-          </Button>
+      <Card
+        aria-busy="true"
+        aria-label="Loading wallet"
+        data-testid="wallet-card-skeleton"
+      >
+        <CardHeader>
+          <WalletCardHeader wallet={wallet} />
         </CardHeader>
-        <CardContent>
-          <p className="text-sm text-destructive">
-            {wallet.error ?? 'Failed to load wallet data.'}
-          </p>
+        <CardContent className="flex flex-col gap-4">
+          <BodySkeleton
+            rowWidths={[
+              { name: 'w-24', amount: 'w-20', usd: 'w-16' },
+              { name: 'w-20', amount: 'w-14', usd: 'w-12' },
+              { name: 'w-28', amount: 'w-16', usd: 'w-14' },
+            ]}
+          />
+          <BodySkeleton
+            rowWidths={[
+              { name: 'w-24', amount: 'w-14', usd: 'w-16' },
+              { name: 'w-16', amount: 'w-20', usd: 'w-12' },
+              { name: 'w-24', amount: 'w-16', usd: 'w-14' },
+            ]}
+          />
         </CardContent>
       </Card>
     )
   }
 
-  // status === 'success' (data may still be null in degenerate cases)
+  // -------------------------- error --------------------------
+  if (wallet.status === 'error') {
+    return (
+      <Card data-testid="wallet-card-error">
+        <CardHeader>
+          <WalletCardHeader wallet={wallet} />
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3">
+          <p className="text-sm text-destructive">
+            {wallet.error ?? 'Failed to load wallet data.'}
+          </p>
+          <div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => retryWallet(wallet.address)}
+              aria-label={`Retry ${wallet.address}`}
+            >
+              <RotateCcw aria-hidden="true" />
+              Retry
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+    )
+  }
+
+  // -------------------------- success --------------------------
+  // (data may still be null in degenerate cases — header handles that)
   return (
     <Card data-testid="wallet-card">
       <CardHeader>
@@ -134,5 +169,48 @@ export function WalletCard({ wallet }: WalletCardProps): React.ReactElement {
         </>
       )}
     </Card>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Loading-skeleton sub-renderer
+// ---------------------------------------------------------------------------
+
+interface RowWidths {
+  name: string
+  amount: string
+  usd: string
+}
+
+/**
+ * Mirrors a single `NetworkSection`'s rhythm (chain row + 3 token rows) so
+ * the transition from `pending`/`loading` → `success` doesn't shift layout.
+ */
+function BodySkeleton({
+  rowWidths,
+}: {
+  rowWidths: readonly RowWidths[]
+}): React.ReactElement {
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center justify-between">
+        <Skeleton className="h-4 w-20" />
+        <Skeleton className="h-4 w-14" />
+      </div>
+      <div className="flex flex-col gap-2">
+        {rowWidths.map((w, i) => (
+          <div key={i} className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 min-w-0">
+              <Skeleton className="h-6 w-6 rounded-full shrink-0" />
+              <Skeleton className={`h-4 ${w.name}`} />
+            </div>
+            <div className="flex items-center gap-3 shrink-0">
+              <Skeleton className={`h-4 ${w.amount}`} />
+              <Skeleton className={`h-4 ${w.usd}`} />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
   )
 }

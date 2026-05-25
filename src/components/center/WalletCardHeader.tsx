@@ -1,7 +1,10 @@
-import { ArrowLeftRight, Send } from 'lucide-react'
+import { ArrowLeftRight, Loader2, RotateCw, Send } from 'lucide-react'
+import { toast } from 'sonner'
 
 import type { Wallet } from '@/types'
 import { formatUsd } from '@/lib/format'
+import { shortAddress } from '@/lib/shortAddress'
+import { useWalletStore } from '@/stores/walletStore'
 import { AddressDisplay } from '@/components/shared/AddressDisplay'
 import { Button } from '@/components/ui/button'
 
@@ -23,31 +26,58 @@ interface WalletCardHeaderProps {
 }
 
 /**
- * Header for a `WalletCard`: address (left), optional Send/Swap buttons +
- * total USD (right).
+ * Header for a `WalletCard`: address (left), action buttons + total USD
+ * (right).
  *
- * Both buttons share the same visibility rule: the wallet must be signable,
- * its balance fetch must have succeeded, and there must be token data to
- * work with. We gate on these here (not the call site) so the buttons never
- * flicker in/out as the wallet transitions through loading states.
+ * Action buttons rendered:
+ *   - Refresh — ALWAYS rendered, regardless of `canSign` or `status`.
+ *     Disabled only while a fetch is already in flight (status='loading').
+ *     Dispatches `retryWallet` on the wallet store.
+ *   - Send / Swap — gated on `canSign`, `status === 'success'`, fetched
+ *     `data`, AND the relevant click handler being wired up. The shared
+ *     visibility rule lives here (not at the call site) so the buttons
+ *     never flicker in/out as the wallet transitions through loading
+ *     states.
+ *
+ * The total USD on the right is only meaningful once we've fetched a
+ * portfolio, so it's hidden in `pending` / `loading` / `error` to avoid
+ * the misleading "$0.00" flash.
  */
 export function WalletCardHeader({
   wallet,
   onSendClick,
   onSwapClick,
 }: WalletCardHeaderProps): React.ReactElement {
-  const canSign =
-    wallet.canSign &&
-    wallet.status === 'success' &&
-    wallet.data !== null
+  const retryWallet = useWalletStore((s) => s.retryWallet)
 
-  const canShowSend = canSign && onSendClick !== undefined
-  const canShowSwap = canSign && onSwapClick !== undefined
+  const isLoading = wallet.status === 'loading'
+  const isSuccess = wallet.status === 'success' && wallet.data !== null
+
+  const canShowSend = isSuccess && wallet.canSign && onSendClick !== undefined
+  const canShowSwap = isSuccess && wallet.canSign && onSwapClick !== undefined
+
+  const handleRefresh = (): void => {
+    retryWallet(wallet.address)
+    toast.info(`Refreshing ${shortAddress(wallet.address)}…`)
+  }
 
   return (
     <div className="flex items-center justify-between gap-3">
       <AddressDisplay address={wallet.address} size="base" />
       <div className="flex items-center gap-2">
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={handleRefresh}
+          disabled={isLoading}
+          aria-label="Refresh balances"
+        >
+          {isLoading ? (
+            <Loader2 className="animate-spin" aria-hidden="true" />
+          ) : (
+            <RotateCw aria-hidden="true" />
+          )}
+        </Button>
         {canShowSend && (
           <Button
             variant="outline"
@@ -70,9 +100,11 @@ export function WalletCardHeader({
             Swap
           </Button>
         )}
-        <div className="text-lg font-semibold tabular-nums">
-          {formatUsd(wallet.totalUsd)}
-        </div>
+        {isSuccess && (
+          <div className="text-lg font-semibold tabular-nums">
+            {formatUsd(wallet.totalUsd)}
+          </div>
+        )}
       </div>
     </div>
   )

@@ -1,10 +1,11 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { WalletCardHeader } from '@/components/center/WalletCardHeader'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import type { NetworkData, TokenBalance, Wallet } from '@/types'
+import { useWalletStore } from '@/stores/walletStore'
+import type { NetworkData, TokenBalance, Wallet, WalletStatus } from '@/types'
 import { NATIVE_TOKEN_SENTINEL } from '@/lib/chains'
 
 vi.mock('sonner', () => ({
@@ -15,6 +16,9 @@ vi.mock('sonner', () => ({
     warning: vi.fn(),
   },
 }))
+
+import { toast } from 'sonner'
+const toastInfoMock = vi.mocked(toast.info)
 
 beforeAll(() => {
   if (typeof globalThis.ResizeObserver === 'undefined') {
@@ -67,6 +71,22 @@ function makeWallet(overrides: Partial<Wallet> = {}): Wallet {
   }
 }
 
+/**
+ * Build a wallet in a non-success status. `pending`/`loading`/`error` all
+ * carry a null `data` to match the real lifecycle.
+ */
+function makeTransientWallet(status: WalletStatus): Wallet {
+  return {
+    address: OWNER,
+    status,
+    data: null,
+    totalUsd: 0,
+    retryNonce: 0,
+    canSign: false,
+    error: status === 'error' ? 'boom' : undefined,
+  }
+}
+
 function renderHeader(
   wallet: Wallet,
   onSendClick?: () => void,
@@ -82,6 +102,16 @@ function renderHeader(
     </TooltipProvider>,
   )
 }
+
+beforeEach(() => {
+  localStorage.clear()
+  toastInfoMock.mockClear()
+  useWalletStore.setState({
+    apiKey: 'alch-test',
+    zeroExApiKey: '',
+    wallets: [],
+  })
+})
 
 describe('WalletCardHeader — Send button visibility', () => {
   it('shows the Send button when canSign + status=success + data + handler', () => {
@@ -171,5 +201,84 @@ describe('WalletCardHeader — Swap click', () => {
       screen.getByRole('button', { name: /^swap from/i }),
     )
     expect(onSwapClick).toHaveBeenCalledTimes(1)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Refresh button
+// ---------------------------------------------------------------------------
+
+describe('WalletCardHeader — Refresh button visibility', () => {
+  it('shows the Refresh button for a view-only (canSign: false) wallet', () => {
+    renderHeader(makeWallet({ canSign: false }))
+    expect(
+      screen.getByRole('button', { name: /refresh balances/i }),
+    ).toBeInTheDocument()
+  })
+
+  it('shows the Refresh button for a signable wallet', () => {
+    renderHeader(makeWallet({ canSign: true }))
+    expect(
+      screen.getByRole('button', { name: /refresh balances/i }),
+    ).toBeInTheDocument()
+  })
+
+  it('shows the Refresh button during the pending status', () => {
+    renderHeader(makeTransientWallet('pending'))
+    expect(
+      screen.getByRole('button', { name: /refresh balances/i }),
+    ).toBeInTheDocument()
+  })
+
+  it('shows the Refresh button during the success status', () => {
+    renderHeader(makeWallet({ status: 'success' }))
+    expect(
+      screen.getByRole('button', { name: /refresh balances/i }),
+    ).toBeInTheDocument()
+  })
+
+  it('shows the Refresh button during the error status', () => {
+    renderHeader(makeTransientWallet('error'))
+    expect(
+      screen.getByRole('button', { name: /refresh balances/i }),
+    ).toBeInTheDocument()
+  })
+
+  it('disables the Refresh button while the wallet is loading', () => {
+    renderHeader(makeTransientWallet('loading'))
+    const btn = screen.getByRole('button', { name: /refresh balances/i })
+    expect(btn).toBeInTheDocument()
+    expect(btn).toBeDisabled()
+  })
+})
+
+describe('WalletCardHeader — Refresh click', () => {
+  it('invokes the wallet store retryWallet action with the wallet address', async () => {
+    const user = userEvent.setup()
+    const retrySpy = vi.fn<(address: `0x${string}`) => void>()
+    // Replace the store action with our spy (zustand setState merges).
+    useWalletStore.setState({ retryWallet: retrySpy })
+
+    renderHeader(makeWallet())
+    await user.click(
+      screen.getByRole('button', { name: /refresh balances/i }),
+    )
+    expect(retrySpy).toHaveBeenCalledTimes(1)
+    expect(retrySpy).toHaveBeenCalledWith(OWNER)
+  })
+
+  it('emits a sonner toast.info on click', async () => {
+    const user = userEvent.setup()
+    useWalletStore.setState({ retryWallet: vi.fn() })
+
+    renderHeader(makeWallet())
+    await user.click(
+      screen.getByRole('button', { name: /refresh balances/i }),
+    )
+    expect(toastInfoMock).toHaveBeenCalledTimes(1)
+    // The message should mention the shortened address.
+    const msg = toastInfoMock.mock.calls[0]?.[0]
+    expect(typeof msg).toBe('string')
+    expect(String(msg).toLowerCase()).toContain('refreshing')
   })
 })
