@@ -1,10 +1,11 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { SendDialog } from '@/components/send/SendDialog'
 import type { NetworkData, TokenBalance, Wallet } from '@/types'
 import { NATIVE_TOKEN_SENTINEL } from '@/lib/chains'
+import { TooltipProvider } from '@/components/ui/tooltip'
 
 vi.mock('sonner', () => ({
   toast: {
@@ -15,20 +16,29 @@ vi.mock('sonner', () => ({
   },
 }))
 
-vi.mock('@/lib/txSender', async () => {
-  // Future commits exercise the simulate / send paths; for COMMIT 8 we just
-  // stub so SendForm tests don't accidentally import a live RPC client.
-  return {
-    simulateNativeSend: vi.fn(),
-    simulateErc20Send: vi.fn(),
-    estimateGasFee: vi.fn(),
-    sendNative: vi.fn(),
-    sendErc20: vi.fn(),
-    waitForReceipt: vi.fn(),
-    humanizeViemError: (e: unknown) =>
-      e instanceof Error ? e.message : String(e),
-  }
-})
+vi.mock('@/lib/txSender', () => ({
+  simulateNativeSend: vi.fn(),
+  simulateErc20Send: vi.fn(),
+  estimateGasFee: vi.fn(),
+  sendNative: vi.fn(),
+  sendErc20: vi.fn(),
+  waitForReceipt: vi.fn(),
+  humanizeViemError: (e: unknown) =>
+    e instanceof Error ? e.message : String(e),
+}))
+
+import {
+  estimateGasFee,
+  sendNative,
+  simulateNativeSend,
+  waitForReceipt,
+} from '@/lib/txSender'
+import { useWalletStore } from '@/stores/walletStore'
+
+const simulateNativeMock = vi.mocked(simulateNativeSend)
+const estimateGasMock = vi.mocked(estimateGasFee)
+const sendNativeMock = vi.mocked(sendNative)
+const waitForReceiptMock = vi.mocked(waitForReceipt)
 
 beforeAll(() => {
   if (typeof globalThis.ResizeObserver === 'undefined') {
@@ -62,6 +72,19 @@ beforeAll(() => {
 
 afterEach(() => {
   cleanup()
+})
+
+beforeEach(() => {
+  localStorage.clear()
+  useWalletStore.setState({
+    apiKey: 'alch-test',
+    zeroExApiKey: '',
+    wallets: [],
+  })
+  simulateNativeMock.mockReset()
+  estimateGasMock.mockReset()
+  sendNativeMock.mockReset()
+  waitForReceiptMock.mockReset()
 })
 
 const OWNER = '0x1111111111111111111111111111111111111111'
@@ -143,5 +166,60 @@ describe('SendDialog', () => {
     expect(
       screen.getByText(/sign and broadcast a transfer/i),
     ).toBeInTheDocument()
+  })
+})
+
+describe('SendDialog — dismiss-guard during broadcast', () => {
+  it('blocks Escape while in the sending/pending status step', async () => {
+    // Simulation succeeds so Confirm enables; broadcast hangs forever so the
+    // status step stays in 'sending' / 'pending'.
+    simulateNativeMock.mockResolvedValue({ ok: true, gas: 21000n })
+    estimateGasMock.mockResolvedValue({
+      gas: 21000n,
+      totalWei: 21000n,
+      mode: 'legacy',
+      gasPrice: 1n,
+    })
+    sendNativeMock.mockReturnValue(new Promise(() => {}))
+    waitForReceiptMock.mockReturnValue(new Promise(() => {}))
+
+    const user = userEvent.setup()
+    const wallet = makeWallet()
+    const onOpenChange = vi.fn<(open: boolean) => void>()
+
+    render(
+      <TooltipProvider>
+        <SendDialog wallet={wallet} open onOpenChange={onOpenChange} />
+      </TooltipProvider>,
+    )
+
+    // Step 1: form. Fill in a recipient and amount, click Next.
+    const STRANGER = '0x2222222222222222222222222222222222222222'
+    await user.type(screen.getByLabelText(/^recipient$/i), STRANGER)
+    await user.type(screen.getByLabelText(/^amount$/i), '0.1')
+    await user.click(
+      screen.getByRole('button', { name: /next: preview/i }),
+    )
+
+    // Step 2: preview — wait for Confirm to enable, then click.
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /^confirm$/i }),
+      ).toBeEnabled()
+    })
+    await user.click(screen.getByRole('button', { name: /^confirm$/i }))
+
+    // Step 3: status, sending state — Escape must NOT close the dialog.
+    await waitFor(() => {
+      expect(
+        screen.getByText(/signing and broadcasting|waiting for confirmation/i),
+      ).toBeInTheDocument()
+    })
+
+    onOpenChange.mockClear()
+    await user.keyboard('{Escape}')
+    // onOpenChange(false) MUST NOT have fired while broadcast is in flight.
+    expect(onOpenChange).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 })

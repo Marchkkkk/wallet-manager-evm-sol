@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { RotateCcw } from 'lucide-react'
 
 import type { NetworkData, Wallet } from '@/types'
@@ -14,6 +14,7 @@ import { AddressDisplay } from '@/components/shared/AddressDisplay'
 import { WalletCardSkeleton } from '@/components/shared/WalletCardSkeleton'
 import { WalletCardHeader } from '@/components/center/WalletCardHeader'
 import { NetworkSection } from '@/components/center/NetworkSection'
+import { SendDialog } from '@/components/send/SendDialog'
 
 interface WalletCardProps {
   wallet: Wallet
@@ -40,6 +41,9 @@ export function WalletCard({ wallet }: WalletCardProps): React.ReactElement {
   const disabledChains = useUiStore((s) => s.disabledChains)
   const selectedTokenKey = useUiStore((s) => s.selectedTokenKey)
   const hideZeroBalances = useUiStore((s) => s.hideZeroBalances)
+  // Each WalletCard owns the open-state for its own Send dialog. Per the
+  // design decision, NO global uiStore field is used for this.
+  const [sendOpen, setSendOpen] = useState<boolean>(false)
 
   const visibleNetworks = useMemo<NetworkData[]>(() => {
     if (wallet.data === null) return []
@@ -88,7 +92,12 @@ export function WalletCard({ wallet }: WalletCardProps): React.ReactElement {
   return (
     <Card data-testid="wallet-card">
       <CardHeader>
-        <WalletCardHeader wallet={wallet} />
+        <WalletCardHeader
+          wallet={wallet}
+          onSendClick={() => {
+            setSendOpen(true)
+          }}
+        />
       </CardHeader>
       <CardContent className="px-0">
         {visibleNetworks.length === 0 ? (
@@ -105,6 +114,13 @@ export function WalletCard({ wallet }: WalletCardProps): React.ReactElement {
           ))
         )}
       </CardContent>
+      {wallet.canSign && wallet.data !== null && (
+        <SendDialog
+          wallet={wallet}
+          open={sendOpen}
+          onOpenChange={setSendOpen}
+        />
+      )}
     </Card>
   )
 }
