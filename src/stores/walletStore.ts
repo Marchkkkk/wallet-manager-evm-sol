@@ -10,24 +10,34 @@ import {
 } from '@/lib/pkVault'
 
 /**
- * Persistent state slice. ONLY `apiKey` (Alchemy) and the slim
- * `{ address, label }` projection of `wallets` are written to localStorage —
- * see `partialize` below. Everything else is transient and reset on
- * rehydrate.
+ * Persistent state slice. ONLY `apiKey` (Alchemy), `zeroExApiKey` (0x), and
+ * the slim `{ address, label }` projection of `wallets` are written to
+ * localStorage — see `partialize` below. Everything else is transient and
+ * reset on rehydrate.
  *
  * Phase A: private keys are NEVER persisted. Their existence is reflected
  * in the transient `canSign` flag, which is recomputed (false) on every
  * rehydrate.
+ *
+ * Phase B/C: the 0x API key is OPTIONAL. The app stays fully functional
+ * (Alchemy reads, sends) without it; only the Swap UI is gated on its
+ * presence.
  */
 export interface WalletState {
-  /** Alchemy Portfolio API key (covers all 12 supported chains). */
+  /** Alchemy Portfolio API key (covers all 11 supported chains). */
   apiKey: string
+  /** 0x Swap API key. Empty string when unset. Optional — only required for swaps. */
+  zeroExApiKey: string
   wallets: Wallet[]
 }
 
 export interface WalletActions {
   setApiKey: (key: string) => void
   clearApiKey: () => void
+
+  /** Trim + set the 0x API key. Empty after trim is treated as unset. */
+  setZeroExApiKey: (key: string) => void
+  clearZeroExApiKey: () => void
 
   /**
    * Parse free-form input (comma/whitespace/newline separated), validate,
@@ -73,11 +83,12 @@ interface PersistedWallet {
 /** Shape of `partialize(state)` — what gets serialized. */
 interface PersistedWalletState {
   apiKey: string
+  zeroExApiKey: string
   wallets: PersistedWallet[]
 }
 
 const STORAGE_KEY = 'evm-wallet-manager:v1'
-const STORAGE_VERSION = 4
+const STORAGE_VERSION = 5
 
 /** Factory for a fresh wallet entry — every transient field set to its zero value. */
 const createFreshWallet = (
@@ -118,39 +129,52 @@ function normalizeWallets(maybeWallets: unknown): PersistedWallet[] {
  *     keep the wallets.
  *   - v2: `{ apiKey: <moralis>, alchemyApiKey: <alchemy>, wallets }` — keep
  *     `alchemyApiKey` as the new `apiKey`.
- *   - v3: pass through (current persisted shape is `{ apiKey, wallets:[{address,label?}] }`).
- *   - v4 (current): identical persisted shape — `canSign` is a TRANSIENT
- *     field, so v3 payloads upgrade losslessly. The bump only encodes that
- *     consumers now expect `canSign: false` on every rehydrated wallet.
+ *   - v3: pass through (persisted shape was `{ apiKey, wallets:[{address,label?}] }`).
+ *   - v4: identical persisted shape — `canSign` is a TRANSIENT field, so v3
+ *     payloads upgrade losslessly. The bump only encoded that consumers now
+ *     expect `canSign: false` on every rehydrated wallet.
+ *   - v5 (current): adds the optional `zeroExApiKey` field. Pre-v5 payloads
+ *     get `zeroExApiKey: ''` so the app stays usable for read-only +
+ *     send-only flows. The Swap UI gates on `zeroExApiKey !== ''`.
  */
 function migrate(
   persisted: unknown,
   version: number,
 ): PersistedWalletState {
   if (persisted === null || typeof persisted !== 'object') {
-    return { apiKey: '', wallets: [] }
+    return { apiKey: '', zeroExApiKey: '', wallets: [] }
   }
   const ps = persisted as {
     apiKey?: unknown
     alchemyApiKey?: unknown
+    zeroExApiKey?: unknown
     wallets?: unknown
   }
 
   if (version <= 1) {
     // Pre-Alchemy era — wipe the Moralis key.
-    return { apiKey: '', wallets: normalizeWallets(ps.wallets) }
-  }
-  if (version === 2) {
-    // The Alchemy key becomes the (only) apiKey now.
     return {
-      apiKey:
-        typeof ps.alchemyApiKey === 'string' ? ps.alchemyApiKey : '',
+      apiKey: '',
+      zeroExApiKey: '',
       wallets: normalizeWallets(ps.wallets),
     }
   }
-  // v3 → v4: no shape change, canSign rebuilt by onRehydrateStorage.
+  if (version === 2) {
+    // The Alchemy key becomes the (only) apiKey now. 0x didn't exist yet.
+    return {
+      apiKey:
+        typeof ps.alchemyApiKey === 'string' ? ps.alchemyApiKey : '',
+      zeroExApiKey: '',
+      wallets: normalizeWallets(ps.wallets),
+    }
+  }
+  // v3 / v4 → v5: preserve apiKey + wallets, default 0x to empty.
+  // (v5 payloads passing through also land here since `ps.zeroExApiKey`
+  // is already a string in that case.)
   return {
     apiKey: typeof ps.apiKey === 'string' ? ps.apiKey : '',
+    zeroExApiKey:
+      typeof ps.zeroExApiKey === 'string' ? ps.zeroExApiKey : '',
     wallets: normalizeWallets(ps.wallets),
   }
 }
@@ -159,10 +183,14 @@ export const useWalletStore = create<WalletStore>()(
   persist(
     (set) => ({
       apiKey: '',
+      zeroExApiKey: '',
       wallets: [],
 
-      setApiKey: (key) => set({ apiKey: key }),
+      setApiKey: (key) => set({ apiKey: key.trim() }),
       clearApiKey: () => set({ apiKey: '' }),
+
+      setZeroExApiKey: (key) => set({ zeroExApiKey: key.trim() }),
+      clearZeroExApiKey: () => set({ zeroExApiKey: '' }),
 
       addWallets: (input) => {
         const { entries, invalid, duplicates } = parseBulkInput(input)
@@ -287,6 +315,7 @@ export const useWalletStore = create<WalletStore>()(
       storage: createJSONStorage<PersistedWalletState>(() => localStorage),
       partialize: (state): PersistedWalletState => ({
         apiKey: state.apiKey,
+        zeroExApiKey: state.zeroExApiKey,
         wallets: state.wallets.map((w) => ({
           address: w.address,
           label: w.label,

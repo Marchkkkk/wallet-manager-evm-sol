@@ -18,7 +18,7 @@ const STORAGE_KEY = 'evm-wallet-manager:v1'
 
 beforeEach(() => {
   localStorage.clear()
-  useWalletStore.setState({ apiKey: '', wallets: [] })
+  useWalletStore.setState({ apiKey: '', zeroExApiKey: '', wallets: [] })
   clearVault()
 })
 
@@ -27,9 +27,10 @@ afterEach(() => {
 })
 
 describe('walletStore — initial state', () => {
-  it('starts with empty apiKey and no wallets', () => {
+  it('starts with empty apiKey, empty zeroExApiKey, and no wallets', () => {
     const s = useWalletStore.getState()
     expect(s.apiKey).toBe('')
+    expect(s.zeroExApiKey).toBe('')
     expect(s.wallets).toEqual([])
   })
 })
@@ -41,6 +42,39 @@ describe('walletStore — apiKey lifecycle', () => {
 
     useWalletStore.getState().clearApiKey()
     expect(useWalletStore.getState().apiKey).toBe('')
+  })
+
+  it('setApiKey trims surrounding whitespace', () => {
+    useWalletStore.getState().setApiKey('   alchemy-trimmed   ')
+    expect(useWalletStore.getState().apiKey).toBe('alchemy-trimmed')
+  })
+})
+
+describe('walletStore — zeroExApiKey lifecycle', () => {
+  it('setZeroExApiKey / clearZeroExApiKey roundtrip', () => {
+    useWalletStore.getState().setZeroExApiKey('zx-key-abc')
+    expect(useWalletStore.getState().zeroExApiKey).toBe('zx-key-abc')
+
+    useWalletStore.getState().clearZeroExApiKey()
+    expect(useWalletStore.getState().zeroExApiKey).toBe('')
+  })
+
+  it('setZeroExApiKey trims surrounding whitespace', () => {
+    useWalletStore.getState().setZeroExApiKey('   zx-trim   ')
+    expect(useWalletStore.getState().zeroExApiKey).toBe('zx-trim')
+  })
+
+  it('setting / clearing the 0x key does not touch the Alchemy key or wallets', () => {
+    useWalletStore.getState().setApiKey('alchemy-untouched')
+    useWalletStore.getState().addWallets(VITALIK)
+
+    useWalletStore.getState().setZeroExApiKey('zx-key')
+    expect(useWalletStore.getState().apiKey).toBe('alchemy-untouched')
+    expect(useWalletStore.getState().wallets).toHaveLength(1)
+
+    useWalletStore.getState().clearZeroExApiKey()
+    expect(useWalletStore.getState().apiKey).toBe('alchemy-untouched')
+    expect(useWalletStore.getState().wallets).toHaveLength(1)
   })
 })
 
@@ -150,8 +184,9 @@ describe('walletStore — updateWallet', () => {
 })
 
 describe('walletStore — persistence', () => {
-  it('writes apiKey and {address,label} into localStorage at version 3', () => {
+  it('writes apiKey, zeroExApiKey, and {address,label} into localStorage at v5', () => {
     useWalletStore.getState().setApiKey('persist-alchemy')
+    useWalletStore.getState().setZeroExApiKey('persist-zerox')
     useWalletStore.getState().addWallets(VITALIK)
     useWalletStore.getState().updateWallet(VITALIK, {
       status: 'success',
@@ -165,12 +200,14 @@ describe('walletStore — persistence', () => {
     const parsed = JSON.parse(raw ?? '{}') as {
       state: {
         apiKey: string
+        zeroExApiKey: string
         wallets: { address: string; label?: string }[]
       }
       version: number
     }
-    expect(parsed.version).toBe(4)
+    expect(parsed.version).toBe(5)
     expect(parsed.state.apiKey).toBe('persist-alchemy')
+    expect(parsed.state.zeroExApiKey).toBe('persist-zerox')
     expect(parsed.state.wallets).toHaveLength(1)
     expect(parsed.state.wallets[0]?.address).toBe(VITALIK)
     // No alchemyApiKey field anymore.
@@ -187,16 +224,25 @@ describe('walletStore — persistence', () => {
     expect(persistedWallet.canSign).toBeUndefined()
   })
 
-  it('bumps the persisted version to 4', () => {
+  it('bumps the persisted version to 5', () => {
     useWalletStore.getState().addWallets(VITALIK)
     const raw = localStorage.getItem(STORAGE_KEY)
     const parsed = JSON.parse(raw ?? '{}') as { version: number }
-    expect(parsed.version).toBe(4)
+    expect(parsed.version).toBe(5)
+  })
+
+  it('persists zeroExApiKey even when no wallets exist', () => {
+    useWalletStore.getState().setZeroExApiKey('zx-only')
+    const raw = localStorage.getItem(STORAGE_KEY)
+    const parsed = JSON.parse(raw ?? '{}') as {
+      state: { zeroExApiKey: string }
+    }
+    expect(parsed.state.zeroExApiKey).toBe('zx-only')
   })
 })
 
-describe('walletStore — migration v1 → v4', () => {
-  it('wipes the old Moralis apiKey, keeps wallets, no alchemyApiKey field', async () => {
+describe('walletStore — migration v1 → v5', () => {
+  it('wipes the old Moralis apiKey, keeps wallets, defaults zeroExApiKey to ""', async () => {
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
@@ -213,6 +259,7 @@ describe('walletStore — migration v1 → v4', () => {
 
     const s = useWalletStore.getState()
     expect(s.apiKey).toBe('') // Moralis key gone
+    expect(s.zeroExApiKey).toBe('')
     expect(s.wallets).toHaveLength(2)
 
     const [w0, w1] = s.wallets
@@ -230,19 +277,20 @@ describe('walletStore — migration v1 → v4', () => {
     expect(w1?.status).toBe('pending')
     expect(w1?.canSign).toBe(false)
 
-    // After save, no alchemyApiKey persists.
+    // After save, no alchemyApiKey persists; new zeroExApiKey is empty.
     const raw = localStorage.getItem(STORAGE_KEY)
     const parsed = JSON.parse(raw ?? '{}') as {
       state: Record<string, unknown>
       version: number
     }
-    expect(parsed.version).toBe(4)
+    expect(parsed.version).toBe(5)
     expect(parsed.state.alchemyApiKey).toBeUndefined()
+    expect(parsed.state.zeroExApiKey).toBe('')
   })
 })
 
-describe('walletStore — migration v2 → v4', () => {
-  it('preserves the alchemyApiKey as the new apiKey, drops the moralis one', async () => {
+describe('walletStore — migration v2 → v5', () => {
+  it('preserves the alchemyApiKey as the new apiKey, drops the moralis one, defaults 0x to ""', async () => {
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
@@ -259,6 +307,7 @@ describe('walletStore — migration v2 → v4', () => {
 
     const s = useWalletStore.getState()
     expect(s.apiKey).toBe('alchemy-keep')
+    expect(s.zeroExApiKey).toBe('')
     expect(s.wallets).toHaveLength(1)
     expect(s.wallets[0]?.address).toBe(VITALIK)
     expect(s.wallets[0]?.label).toBe('main')
@@ -277,12 +326,13 @@ describe('walletStore — migration v2 → v4', () => {
     await useWalletStore.persist.rehydrate()
     const s = useWalletStore.getState()
     expect(s.apiKey).toBe('')
+    expect(s.zeroExApiKey).toBe('')
     expect(s.wallets).toEqual([])
   })
 })
 
-describe('walletStore — migration v3 → v4', () => {
-  it('preserves wallets and apiKey, adds canSign: false on rehydrate', async () => {
+describe('walletStore — migration v3 → v5', () => {
+  it('preserves wallets and apiKey, adds canSign: false, defaults zeroExApiKey to ""', async () => {
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
@@ -301,13 +351,70 @@ describe('walletStore — migration v3 → v4', () => {
 
     const s = useWalletStore.getState()
     expect(s.apiKey).toBe('alchemy-keep')
+    expect(s.zeroExApiKey).toBe('')
     expect(s.wallets).toHaveLength(2)
     expect(s.wallets[0]?.canSign).toBe(false)
     expect(s.wallets[1]?.canSign).toBe(false)
 
     const raw = localStorage.getItem(STORAGE_KEY)
     const parsed = JSON.parse(raw ?? '{}') as { version: number }
-    expect(parsed.version).toBe(4)
+    expect(parsed.version).toBe(5)
+  })
+})
+
+describe('walletStore — migration v4 → v5', () => {
+  it('preserves apiKey and wallets, defaults zeroExApiKey to ""', async () => {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        state: {
+          apiKey: 'alchemy-keep-v4',
+          wallets: [{ address: VITALIK, label: 'main' }],
+        },
+        version: 4,
+      }),
+    )
+
+    await useWalletStore.persist.rehydrate()
+
+    const s = useWalletStore.getState()
+    expect(s.apiKey).toBe('alchemy-keep-v4')
+    expect(s.zeroExApiKey).toBe('')
+    expect(s.wallets).toHaveLength(1)
+    expect(s.wallets[0]?.address).toBe(VITALIK)
+    expect(s.wallets[0]?.label).toBe('main')
+    expect(s.wallets[0]?.canSign).toBe(false)
+
+    const raw = localStorage.getItem(STORAGE_KEY)
+    const parsed = JSON.parse(raw ?? '{}') as {
+      state: { zeroExApiKey: string }
+      version: number
+    }
+    expect(parsed.version).toBe(5)
+    expect(parsed.state.zeroExApiKey).toBe('')
+  })
+
+  it('does NOT clobber a v5-style payload that already has a zeroExApiKey', async () => {
+    // Simulates a v4 payload that was somehow written with the new field
+    // (or, more realistically, a v5 payload landing through the migrate fn
+    // — version === STORAGE_VERSION skips migrate entirely in zustand, but
+    // we still exercise the function to be safe.)
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        state: {
+          apiKey: 'alchemy',
+          zeroExApiKey: 'zx-already-set',
+          wallets: [],
+        },
+        version: 4,
+      }),
+    )
+
+    await useWalletStore.persist.rehydrate()
+
+    const s = useWalletStore.getState()
+    expect(s.zeroExApiKey).toBe('zx-already-set')
   })
 })
 
@@ -380,7 +487,7 @@ describe('walletStore — private key integration', () => {
   })
 
   it('rehydrate forces canSign:false even if it was true before', async () => {
-    // Plant a v4 persisted payload directly — going via addWallets would
+    // Plant a v5 persisted payload directly — going via addWallets would
     // immediately trigger persistence again and we want to model a real
     // page-reload from a payload written by a previous session.
     localStorage.setItem(
@@ -388,9 +495,10 @@ describe('walletStore — private key integration', () => {
       JSON.stringify({
         state: {
           apiKey: '',
+          zeroExApiKey: '',
           wallets: [{ address: ADDR_HH0 }],
         },
-        version: 4,
+        version: 5,
       }),
     )
     // No PK is in the vault — that's the whole point: the in-memory vault
