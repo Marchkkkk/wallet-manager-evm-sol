@@ -19,6 +19,9 @@ vi.mock('sonner', () => ({
 
 const VITALIK = '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045'
 const ADDR_B = '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359'
+// Hardhat / Anvil account #0 — publicly documented test vector.
+const PK_HH0 = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80'
+const ADDR_HH0 = '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266'
 
 beforeEach(() => {
   localStorage.clear()
@@ -36,6 +39,21 @@ describe('WalletInput — rendering', () => {
     expect(screen.getByLabelText(/wallet addresses/i)).toBeInTheDocument()
     expect(
       screen.getByRole('button', { name: /check/i }),
+    ).toBeInTheDocument()
+  })
+
+  it('placeholder mentions both addresses and private keys', () => {
+    render(<WalletInput />)
+    const ta = screen.getByLabelText(/wallet addresses/i)
+    const placeholder = ta.getAttribute('placeholder') ?? ''
+    expect(placeholder).toMatch(/address/i)
+    expect(placeholder).toMatch(/private key/i)
+  })
+
+  it('renders the in-memory-only security note', () => {
+    render(<WalletInput />)
+    expect(
+      screen.getByText(/stay in memory only/i),
     ).toBeInTheDocument()
   })
 
@@ -119,6 +137,49 @@ describe('WalletInput — submission', () => {
     await user.type(screen.getByLabelText(/wallet addresses/i), VITALIK)
     await user.click(screen.getByRole('button', { name: /check/i }))
 
+    expect(toast.info).toHaveBeenCalledWith('1 duplicate skipped')
+  })
+
+  it('shows signable copy when a single PK is added', async () => {
+    const user = userEvent.setup()
+    render(<WalletInput />)
+
+    await user.type(screen.getByLabelText(/wallet addresses/i), PK_HH0)
+    await user.click(screen.getByRole('button', { name: /check/i }))
+
+    expect(toast.success).toHaveBeenCalledWith('Added 1 wallet (signable)')
+    // PK ended up creating a wallet for the derived address.
+    expect(
+      useWalletStore.getState().wallets.map((w) => w.address),
+    ).toEqual([ADDR_HH0])
+    expect(useWalletStore.getState().wallets[0]?.canSign).toBe(true)
+  })
+
+  it('shows a breakdown when a paste mixes addresses and PKs', async () => {
+    const user = userEvent.setup()
+    render(<WalletInput />)
+
+    await user.type(
+      screen.getByLabelText(/wallet addresses/i),
+      `${VITALIK} ${ADDR_B} ${PK_HH0}`,
+    )
+    await user.click(screen.getByRole('button', { name: /check/i }))
+
+    expect(toast.success).toHaveBeenCalledWith(
+      'Added 3 wallets (2 view-only, 1 signable)',
+    )
+  })
+
+  it('emits a dedicated toast when only an upgrade happens (no new wallets)', async () => {
+    const user = userEvent.setup()
+    // Seed with the view-only address that the PK will derive to.
+    useWalletStore.getState().addWallets(ADDR_HH0)
+    render(<WalletInput />)
+
+    await user.type(screen.getByLabelText(/wallet addresses/i), PK_HH0)
+    await user.click(screen.getByRole('button', { name: /check/i }))
+
+    expect(toast.success).toHaveBeenCalledWith('1 wallet upgraded to signable')
     expect(toast.info).toHaveBeenCalledWith('1 duplicate skipped')
   })
 

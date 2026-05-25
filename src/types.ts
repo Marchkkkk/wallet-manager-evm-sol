@@ -30,6 +30,14 @@ export interface Wallet {
    * TRANSIENT.
    */
   retryNonce: number
+  /**
+   * `true` when `pkVault` holds a private key for this address (i.e. the
+   * wallet was added as a private key or upgraded later).
+   *
+   * TRANSIENT — wiped on every rehydrate alongside the vault itself, since
+   * the vault is in-memory only. Never persisted.
+   */
+  canSign: boolean
 }
 
 export interface NetworkData {

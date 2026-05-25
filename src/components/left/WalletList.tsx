@@ -1,11 +1,16 @@
 import * as React from 'react'
-import { Loader2, RefreshCw, Trash2, X } from 'lucide-react'
+import { Key, Loader2, RefreshCw, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { AddressDisplay } from '@/components/shared/AddressDisplay'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Separator } from '@/components/ui/separator'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { useWalletStore } from '@/stores/walletStore'
 import type { Address, Wallet, WalletStatus } from '@/types'
@@ -102,19 +107,21 @@ function WalletRow({
   onRemove,
   onRetry,
 }: WalletRowProps): React.ReactElement {
-  const { address, status } = wallet
+  const { address, status, canSign } = wallet
   const isError = status === 'error'
 
   return (
     <li
       data-testid="wallet-row"
       data-status={status}
+      data-can-sign={canSign ? 'true' : 'false'}
       className={cn(
         'group/row flex items-center gap-2 rounded-md px-3 py-2',
         'transition-colors hover:bg-muted/50',
       )}
     >
       <StatusDot status={status} />
+      {canSign && <SignableBadge />}
 
       <div className="min-w-0 flex-1">
         <AddressDisplay address={address} size="sm" />
@@ -172,6 +179,29 @@ const STATUS_LABEL: Record<WalletStatus, string> = {
   loading: 'Loading',
   success: 'Success',
   error: 'Error',
+}
+
+// ---------------------------------------------------------------------------
+// Signable badge — shown when the wallet's private key is in the pkVault.
+// ---------------------------------------------------------------------------
+
+function SignableBadge(): React.ReactElement {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span
+          data-testid="signable-badge"
+          aria-label="Signable (private key in memory)"
+          className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-sm text-emerald-500/90"
+        >
+          <Key aria-hidden="true" className="h-3 w-3" />
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="top">
+        Signable (private key in memory)
+      </TooltipContent>
+    </Tooltip>
+  )
 }
 
 function StatusDot({ status }: StatusDotProps): React.ReactElement {

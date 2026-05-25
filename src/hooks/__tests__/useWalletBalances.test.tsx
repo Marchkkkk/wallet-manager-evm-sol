@@ -90,6 +90,7 @@ function seedPending(addrs: Address[]): void {
       totalUsd: 0,
       error: undefined,
       retryNonce: 0,
+      canSign: false,
     })),
   })
 }
@@ -373,6 +374,7 @@ describe('useWalletBalances — new wallet after first batch', () => {
             totalUsd: 0,
             error: undefined,
             retryNonce: 0,
+            canSign: false,
           },
         ],
       })

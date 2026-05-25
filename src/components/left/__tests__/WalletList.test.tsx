@@ -22,12 +22,17 @@ const ADDR_B: Address = '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359'
 const ADDR_C: Address = '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed'
 const ADDR_D: Address = '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B'
 
-const mkWallet = (address: Address, status: WalletStatus): Wallet => ({
+const mkWallet = (
+  address: Address,
+  status: WalletStatus,
+  canSign = false,
+): Wallet => ({
   address,
   status,
   data: null,
   totalUsd: 0,
   retryNonce: 0,
+  canSign,
 })
 
 function renderList() {
@@ -190,6 +195,51 @@ describe('WalletList — row interactions', () => {
     expect(w?.status).toBe('pending')
     expect(w?.error).toBeUndefined()
     expect(w?.retryNonce).toBe(1)
+  })
+})
+
+describe('WalletList — signable badge', () => {
+  it('renders a key badge only on signable rows', () => {
+    useWalletStore.setState({
+      wallets: [
+        mkWallet(ADDR_A, 'pending', false),
+        mkWallet(ADDR_B, 'success', true),
+      ],
+    })
+    renderList()
+
+    const badges = screen.getAllByTestId('signable-badge')
+    expect(badges).toHaveLength(1)
+
+    // The signable badge sits on the canSign:true row.
+    const signableRow = screen
+      .getAllByTestId('wallet-row')
+      .find((el) => el.getAttribute('data-can-sign') === 'true')
+    expect(signableRow).toBeDefined()
+    expect(signableRow?.querySelector('[data-testid="signable-badge"]')).not.toBeNull()
+  })
+
+  it('does NOT render a key badge when no wallet is signable', () => {
+    useWalletStore.setState({
+      wallets: [
+        mkWallet(ADDR_A, 'pending', false),
+        mkWallet(ADDR_B, 'success', false),
+      ],
+    })
+    renderList()
+
+    expect(screen.queryByTestId('signable-badge')).toBeNull()
+  })
+
+  it('exposes a meaningful aria-label for the signable badge', () => {
+    useWalletStore.setState({
+      wallets: [mkWallet(ADDR_A, 'pending', true)],
+    })
+    renderList()
+
+    const badge = screen.getByTestId('signable-badge')
+    expect(badge.getAttribute('aria-label')).toMatch(/signable/i)
+    expect(badge.getAttribute('aria-label')).toMatch(/private key/i)
   })
 })
 

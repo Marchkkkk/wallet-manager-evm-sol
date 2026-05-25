@@ -3,6 +3,7 @@ import {
   normalizeAddress,
   parseBulkAddresses,
   dedupeAndValidate,
+  parseBulkInput,
 } from '@/lib/address'
 
 // Valid 40-hex addresses used across the suite
@@ -158,5 +159,131 @@ describe('dedupeAndValidate', () => {
       invalid: [],
       duplicates: 0,
     })
+  })
+})
+
+// ---------------------------------------------------------------------------
+// parseBulkInput — Phase A address-OR-PK auto-detection
+// ---------------------------------------------------------------------------
+
+// Hardhat / Anvil account #0 and #1 — publicly documented test vectors.
+const PK_HH0 = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80'
+const ADDR_HH0 = '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266'
+const PK_HH1 = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d'
+const ADDR_HH1 = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8'
+
+describe('parseBulkInput', () => {
+  it('classifies addresses and private keys in a mixed batch', () => {
+    const input = `${A_LOWER}\n${B_LOWER}\n${PK_HH0}\ngarbage`
+    const result = parseBulkInput(input)
+
+    expect(result.entries).toHaveLength(3)
+    expect(result.invalid).toEqual(['garbage'])
+    expect(result.duplicates).toBe(0)
+
+    const addresses = result.entries.map((e) => e.address)
+    expect(addresses).toEqual([A_CHECKSUM, B_CHECKSUM, ADDR_HH0])
+
+    expect(result.entries[0]?.privateKey).toBeNull()
+    expect(result.entries[1]?.privateKey).toBeNull()
+    expect(result.entries[2]?.privateKey).toBe(PK_HH0)
+  })
+
+  it('checksums plain addresses', () => {
+    const result = parseBulkInput(A_LOWER)
+    expect(result.entries[0]?.address).toBe(A_CHECKSUM)
+    expect(result.entries[0]?.privateKey).toBeNull()
+  })
+
+  it('derives an address from a private key', () => {
+    const result = parseBulkInput(PK_HH0)
+    expect(result.entries).toHaveLength(1)
+    expect(result.entries[0]?.address).toBe(ADDR_HH0)
+    expect(result.entries[0]?.privateKey).toBe(PK_HH0)
+  })
+
+  it('dedup: PK wins over an address that derives to the same wallet', () => {
+    // Address-first then PK → the PK entry must replace the address-only one.
+    const input = `${ADDR_HH0}\n${PK_HH0}`
+    const result = parseBulkInput(input)
+
+    expect(result.entries).toHaveLength(1)
+    expect(result.duplicates).toBe(1)
+    expect(result.entries[0]?.address).toBe(ADDR_HH0)
+    expect(result.entries[0]?.privateKey).toBe(PK_HH0)
+  })
+
+  it('dedup: PK first, then matching address → keeps the PK entry', () => {
+    const input = `${PK_HH0}\n${ADDR_HH0}`
+    const result = parseBulkInput(input)
+
+    expect(result.entries).toHaveLength(1)
+    expect(result.duplicates).toBe(1)
+    expect(result.entries[0]?.privateKey).toBe(PK_HH0)
+  })
+
+  it('dedup: two identical PKs collapse to one entry', () => {
+    const input = `${PK_HH0}\n${PK_HH0}`
+    const result = parseBulkInput(input)
+
+    expect(result.entries).toHaveLength(1)
+    expect(result.duplicates).toBe(1)
+    expect(result.entries[0]?.privateKey).toBe(PK_HH0)
+  })
+
+  it('dedup is case-insensitive on the resulting address', () => {
+    const input = `${A_LOWER}\n${A_CHECKSUM}\n0x${A_LOWER.slice(2).toUpperCase()}`
+    const result = parseBulkInput(input)
+
+    expect(result.entries).toHaveLength(1)
+    expect(result.duplicates).toBe(2)
+    expect(result.entries[0]?.address).toBe(A_CHECKSUM)
+  })
+
+  it('garbage-only input yields no entries and only invalids', () => {
+    const result = parseBulkInput('not-an-address, 0xabc, 💩')
+    expect(result.entries).toEqual([])
+    expect(result.invalid).toEqual(['not-an-address', '0xabc', '💩'])
+    expect(result.duplicates).toBe(0)
+  })
+
+  it('handles mixed PK + address + invalid + duplicate', () => {
+    const input = `${A_LOWER}, ${PK_HH0}, garbage, ${ADDR_HH0}, ${PK_HH1}`
+    const result = parseBulkInput(input)
+
+    // Two PKs (HH0, HH1) + one plain address (A). The ADDR_HH0 is a dupe
+    // of the PK_HH0 entry → PK wins.
+    expect(result.entries).toHaveLength(3)
+    expect(result.invalid).toEqual(['garbage'])
+    expect(result.duplicates).toBe(1)
+
+    const byAddr = new Map(
+      result.entries.map((e) => [e.address.toLowerCase(), e]),
+    )
+    expect(byAddr.get(A_CHECKSUM.toLowerCase())?.privateKey).toBeNull()
+    expect(byAddr.get(ADDR_HH0.toLowerCase())?.privateKey).toBe(PK_HH0)
+    expect(byAddr.get(ADDR_HH1.toLowerCase())?.privateKey).toBe(PK_HH1)
+  })
+
+  it('handles empty input', () => {
+    expect(parseBulkInput('')).toEqual({
+      entries: [],
+      invalid: [],
+      duplicates: 0,
+    })
+    expect(parseBulkInput('   \n\t  ')).toEqual({
+      entries: [],
+      invalid: [],
+      duplicates: 0,
+    })
+  })
+
+  it('preserves first-seen order across PK and address entries', () => {
+    const result = parseBulkInput(`${PK_HH0}\n${A_LOWER}\n${PK_HH1}`)
+    expect(result.entries.map((e) => e.address)).toEqual([
+      ADDR_HH0,
+      A_CHECKSUM,
+      ADDR_HH1,
+    ])
   })
 })

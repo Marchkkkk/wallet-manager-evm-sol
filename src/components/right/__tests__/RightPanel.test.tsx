@@ -60,6 +60,7 @@ function makeWallet(
     data,
     totalUsd: data ? data.reduce((acc, n) => acc + n.totalUsd, 0) : 0,
     retryNonce: 0,
+    canSign: false,
   }
 }
 

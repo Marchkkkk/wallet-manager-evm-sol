@@ -1,12 +1,22 @@
 import { create } from 'zustand'
 import { createJSONStorage, persist } from 'zustand/middleware'
 import type { Address, Wallet } from '@/types'
-import { dedupeAndValidate, parseBulkAddresses } from '@/lib/address'
+import { parseBulkInput } from '@/lib/address'
+import {
+  clearAll as clearVault,
+  hasKey,
+  removeKey,
+  setKey,
+} from '@/lib/pkVault'
 
 /**
  * Persistent state slice. ONLY `apiKey` (Alchemy) and the slim
  * `{ address, label }` projection of `wallets` are written to localStorage —
  * see `partialize` below. Everything else is transient and reset on
+ * rehydrate.
+ *
+ * Phase A: private keys are NEVER persisted. Their existence is reflected
+ * in the transient `canSign` flag, which is recomputed (false) on every
  * rehydrate.
  */
 export interface WalletState {
@@ -24,8 +34,23 @@ export interface WalletActions {
    * dedupe against both the input itself AND the existing store
    * (case-insensitive), and append the survivors as fresh wallets in the
    * `pending` state.
+   *
+   * Tokens can be either EVM addresses (0x + 40 hex) or private keys
+   * (0x + 64 hex). PKs are derived to their address via viem and stored
+   * in the in-memory `pkVault`; the resulting wallet has `canSign: true`.
+   *
+   * If an incoming PK matches an existing view-only wallet, that wallet
+   * is UPGRADED in place — its `canSign` flips to true and its key lands
+   * in the vault. Upgrades count towards `signable` so the toast can be
+   * informative even when nothing is "added".
    */
-  addWallets: (input: string) => { added: number; skipped: number; invalid: number }
+  addWallets: (input: string) => {
+    added: number
+    skipped: number
+    invalid: number
+    /** Of the surviving entries, how many ended up signable (PK-backed). */
+    signable: number
+  }
 
   removeWallet: (address: Address) => void
   clearAllWallets: () => void
@@ -52,10 +77,14 @@ interface PersistedWalletState {
 }
 
 const STORAGE_KEY = 'evm-wallet-manager:v1'
-const STORAGE_VERSION = 3
+const STORAGE_VERSION = 4
 
 /** Factory for a fresh wallet entry — every transient field set to its zero value. */
-const createFreshWallet = (address: Address, label?: string): Wallet => ({
+const createFreshWallet = (
+  address: Address,
+  label?: string,
+  canSign = false,
+): Wallet => ({
   address,
   label,
   status: 'pending',
@@ -63,6 +92,7 @@ const createFreshWallet = (address: Address, label?: string): Wallet => ({
   totalUsd: 0,
   error: undefined,
   retryNonce: 0,
+  canSign,
 })
 
 function normalizeWallets(maybeWallets: unknown): PersistedWallet[] {
@@ -88,7 +118,10 @@ function normalizeWallets(maybeWallets: unknown): PersistedWallet[] {
  *     keep the wallets.
  *   - v2: `{ apiKey: <moralis>, alchemyApiKey: <alchemy>, wallets }` — keep
  *     `alchemyApiKey` as the new `apiKey`.
- *   - v3 (current): pass through.
+ *   - v3: pass through (current persisted shape is `{ apiKey, wallets:[{address,label?}] }`).
+ *   - v4 (current): identical persisted shape — `canSign` is a TRANSIENT
+ *     field, so v3 payloads upgrade losslessly. The bump only encodes that
+ *     consumers now expect `canSign: false` on every rehydrated wallet.
  */
 function migrate(
   persisted: unknown,
@@ -115,7 +148,7 @@ function migrate(
       wallets: normalizeWallets(ps.wallets),
     }
   }
-  // v3+
+  // v3 → v4: no shape change, canSign rebuilt by onRehydrateStorage.
   return {
     apiKey: typeof ps.apiKey === 'string' ? ps.apiKey : '',
     wallets: normalizeWallets(ps.wallets),
@@ -132,48 +165,94 @@ export const useWalletStore = create<WalletStore>()(
       clearApiKey: () => set({ apiKey: '' }),
 
       addWallets: (input) => {
-        const tokens = parseBulkAddresses(input)
-        const { valid, invalid, duplicates } = dedupeAndValidate(tokens)
+        const { entries, invalid, duplicates } = parseBulkInput(input)
 
         let added = 0
         let crossStoreDupes = 0
+        let signable = 0
 
         set((state) => {
-          const existingLower = new Set(
-            state.wallets.map((w) => w.address.toLowerCase()),
+          const existingByLower = new Map(
+            state.wallets.map((w) => [w.address.toLowerCase(), w]),
           )
+          const upgradedAddresses = new Set<string>()
           const toAppend: Wallet[] = []
-          for (const addr of valid) {
-            const key = addr.toLowerCase()
-            if (existingLower.has(key)) {
+
+          for (const entry of entries) {
+            const key = entry.address.toLowerCase()
+            const existing = existingByLower.get(key)
+
+            if (existing) {
               crossStoreDupes += 1
+              // Upgrade view-only → signable if a PK was just provided.
+              if (entry.privateKey !== null && !existing.canSign) {
+                setKey(entry.address, entry.privateKey)
+                upgradedAddresses.add(key)
+                signable += 1
+              }
               continue
             }
-            existingLower.add(key)
-            toAppend.push(createFreshWallet(addr))
+
+            if (entry.privateKey !== null) {
+              setKey(entry.address, entry.privateKey)
+              signable += 1
+            }
+            toAppend.push(
+              createFreshWallet(
+                entry.address,
+                undefined,
+                entry.privateKey !== null,
+              ),
+            )
+            existingByLower.set(key, toAppend[toAppend.length - 1] as Wallet)
             added += 1
           }
-          if (toAppend.length === 0) return state
-          return { wallets: [...state.wallets, ...toAppend] }
+
+          const needsUpgradeApply = upgradedAddresses.size > 0
+          if (toAppend.length === 0 && !needsUpgradeApply) return state
+
+          // Re-mirror canSign for any wallet whose key is in the vault but
+          // whose flag is still false (covers both this-call upgrades and
+          // any externally-set keys — e.g. tests).
+          const nextWallets = needsUpgradeApply
+            ? state.wallets.map((w): Wallet => {
+                if (hasKey(w.address) && !w.canSign) {
+                  return { ...w, canSign: true }
+                }
+                return w
+              })
+            : state.wallets
+
+          return { wallets: [...nextWallets, ...toAppend] }
         })
 
         return {
           added,
           skipped: duplicates + crossStoreDupes,
           invalid: invalid.length,
+          signable,
         }
       },
 
       removeWallet: (address) => {
         const lower = address.toLowerCase()
-        set((state) => ({
-          wallets: state.wallets.filter(
-            (w) => w.address.toLowerCase() !== lower,
-          ),
-        }))
+        set((state) => {
+          const target = state.wallets.find(
+            (w) => w.address.toLowerCase() === lower,
+          )
+          if (target) removeKey(target.address)
+          return {
+            wallets: state.wallets.filter(
+              (w) => w.address.toLowerCase() !== lower,
+            ),
+          }
+        })
       },
 
-      clearAllWallets: () => set({ wallets: [] }),
+      clearAllWallets: () => {
+        clearVault()
+        set({ wallets: [] })
+      },
 
       retryWallet: (address) => {
         const lower = address.toLowerCase()
@@ -216,15 +295,16 @@ export const useWalletStore = create<WalletStore>()(
       migrate,
       /**
        * After persisted JSON is shallow-merged into the live store, the
-       * wallets carry ONLY `{ address, label }` (per `partialize`). We rebuild
-       * each entry so every transient field is back at its zero value before
-       * any subscriber reads the rehydrated state.
+       * wallets carry ONLY `{ address, label }` (per `partialize`). We
+       * rebuild each entry so every transient field is back at its zero
+       * value — crucially, `canSign` is forced to `false` because the
+       * in-memory pkVault is empty after a reload.
        */
       onRehydrateStorage: () => (state, error) => {
         if (error) return
         if (!state) return
         state.wallets = state.wallets.map((w) =>
-          createFreshWallet(w.address, w.label),
+          createFreshWallet(w.address, w.label, false),
         )
       },
     },

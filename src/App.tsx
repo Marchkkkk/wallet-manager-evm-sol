@@ -1,3 +1,4 @@
+import * as React from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider } from '@/components/theme-provider'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -9,6 +10,7 @@ import { LeftPanel } from '@/components/left/LeftPanel'
 import { CenterPanel } from '@/components/center/CenterPanel'
 import { RightPanel } from '@/components/right/RightPanel'
 import { useWalletBalances } from '@/hooks/useWalletBalances'
+import { installUnloadCleanup } from '@/lib/pkVault'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -30,6 +32,11 @@ const queryClient = new QueryClient({
 function AppShell(): React.ReactElement {
   // Mounts the useQueries → walletStore bridge. MUST be called exactly once.
   useWalletBalances()
+
+  // Wipe the in-memory pkVault on tab close. Idempotent: safe across re-mounts.
+  React.useEffect(() => {
+    installUnloadCleanup()
+  }, [])
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">

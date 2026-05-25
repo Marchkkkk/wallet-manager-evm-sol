@@ -49,6 +49,7 @@ function makeWallet(overrides: Partial<Wallet> = {}): Wallet {
     data: [net],
     totalUsd: 2734.5,
     retryNonce: 0,
+    canSign: false,
     ...overrides,
   }
 }

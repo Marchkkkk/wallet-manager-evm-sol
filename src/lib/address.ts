@@ -1,5 +1,9 @@
 import { getAddress, isAddress } from 'viem'
 import type { Address } from '@/types'
+import {
+  deriveAddressFromPrivateKey,
+  isPrivateKey,
+} from '@/lib/pkVault'
 
 /**
  * Lenient EVM address validity check.
@@ -77,4 +81,85 @@ export function dedupeAndValidate(rawTokens: string[]): ParsedAddresses {
   }
 
   return { valid, invalid, duplicates }
+}
+
+// ---------------------------------------------------------------------------
+// Address-OR-private-key bulk parsing (Phase A)
+// ---------------------------------------------------------------------------
+
+export interface ParsedEntry {
+  /** EIP-55 checksummed address (either the original or derived from a PK). */
+  address: Address
+  /** The raw private key string when this entry came from a PK; otherwise null. */
+  privateKey: string | null
+}
+
+export interface ParsedBulkInput {
+  /** Deduped (case-insensitive) entries in first-seen order. */
+  entries: ParsedEntry[]
+  /** Raw tokens that matched neither an address nor a private key. */
+  invalid: string[]
+  /** In-input duplicates that were collapsed. */
+  duplicates: number
+}
+
+/**
+ * Parse a bulk input string that can mix EVM addresses and private keys.
+ *
+ * Tokenisation re-uses {@link parseBulkAddresses} (comma / whitespace /
+ * newline separators). For each token:
+ *   - `0x` + 64 hex chars → treated as a private key, derived to its address
+ *   - valid 40-hex address → checksummed and kept as-is
+ *   - anything else       → pushed to `invalid`
+ *
+ * Dedup is case-insensitive on the resulting address. When the same address
+ * appears multiple times AND at least one occurrence was a private key, the
+ * PK-bearing entry WINS the dedup — being signable beats being view-only.
+ */
+export function parseBulkInput(input: string): ParsedBulkInput {
+  const tokens = parseBulkAddresses(input)
+  // Track entries by lowercased address to dedupe across mixed PK/addr input.
+  const byAddress = new Map<string, ParsedEntry>()
+  const invalid: string[] = []
+  let duplicates = 0
+
+  for (const token of tokens) {
+    let entry: ParsedEntry | null = null
+
+    if (isPrivateKey(token)) {
+      try {
+        const address = deriveAddressFromPrivateKey(token)
+        entry = { address, privateKey: token.trim() }
+      } catch {
+        // Shouldn't happen because isPrivateKey already validated, but
+        // belt-and-braces: treat as invalid.
+        invalid.push(token)
+        continue
+      }
+    } else if (isAddress(token, { strict: false })) {
+      entry = { address: getAddress(token), privateKey: null }
+    } else {
+      invalid.push(token)
+      continue
+    }
+
+    const key = entry.address.toLowerCase()
+    const existing = byAddress.get(key)
+    if (!existing) {
+      byAddress.set(key, entry)
+      continue
+    }
+
+    duplicates += 1
+    // PK-bearing entry wins dedup so callers learn the wallet is signable.
+    if (existing.privateKey === null && entry.privateKey !== null) {
+      byAddress.set(key, entry)
+    }
+  }
+
+  return {
+    entries: Array.from(byAddress.values()),
+    invalid,
+    duplicates,
+  }
 }
