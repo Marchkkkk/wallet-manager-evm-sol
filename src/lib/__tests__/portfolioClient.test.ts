@@ -185,17 +185,30 @@ describe('fetchPortfoliosForWallets — partial cache', () => {
       }),
     )
 
+    // ADDRESSES_PER_BATCH=1 → cache misses fire 1 request per wallet.
+    // Track every body sent so we can assert across all of them.
+    const observedBodies: Array<{ addresses: Array<{ address: string }> }> = []
+    server.events.on('request:start', async ({ request }) => {
+      const json = (await request.clone().json()) as {
+        addresses: Array<{ address: string }>
+      }
+      observedBodies.push(json)
+    })
+
     const result = await fetchPortfoliosForWallets({
       addresses: [ADDR_A, ADDR_B, ADDR_C],
       apiKey: API_KEY,
     })
 
     expect(result.size).toBe(3)
-    // The cache-miss call should ONLY include B and C, never A.
-    const body = observedBody as { addresses: Array<{ address: string }> }
-    expect(body.addresses).toHaveLength(2)
-    const sent = body.addresses.map((a) => a.address.toLowerCase()).sort()
-    expect(sent).toEqual([ADDR_B.toLowerCase(), ADDR_C.toLowerCase()])
+    // The cache-miss path should ONLY query B and C — never A (warmed cache).
+    // observedBody is set by the earlier listener too; we re-read via the
+    // dedicated bodies array.
+    expect(observedBody).toBeDefined()
+    const sentAddrs = observedBodies
+      .flatMap((b) => b.addresses.map((a) => a.address.toLowerCase()))
+      .sort()
+    expect(sentAddrs).toEqual([ADDR_B.toLowerCase(), ADDR_C.toLowerCase()])
   })
 })
 

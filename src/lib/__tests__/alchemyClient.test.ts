@@ -258,7 +258,10 @@ describe('fetchPortfolioForWallets — happy path', () => {
 })
 
 describe('fetchPortfolioForWallets — batching', () => {
-  it('5 wallets → exactly 2 batched API calls (3 + 2)', async () => {
+  it('5 wallets → 1 API call per wallet (5 total)', async () => {
+    // ADDRESSES_PER_BATCH is now 1 — Alchemy enforces an undocumented
+    // "≤20 (addr × net) slots per request" cap that bigger batches violate
+    // when paired with 12 networks. 5 wallets → 5 calls of 12 networks each.
     let callCount = 0
     server.events.on('request:start', () => {
       callCount++
@@ -282,7 +285,7 @@ describe('fetchPortfolioForWallets — batching', () => {
       apiKey: TEST_API_KEY,
     })
 
-    expect(callCount).toBe(2)
+    expect(callCount).toBe(5)
     expect(result.size).toBe(5)
     for (const a of addrs) {
       const entry = result.get(a.toLowerCase())

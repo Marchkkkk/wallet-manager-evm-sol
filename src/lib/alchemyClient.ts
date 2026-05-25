@@ -29,8 +29,23 @@ import {
 
 export const ALCHEMY_BASE = 'https://api.g.alchemy.com/data/v1'
 
-/** Max wallet addresses per single Portfolio API request (server cap = 3). */
-export const ADDRESSES_PER_BATCH = 3
+/**
+ * Wallets per Portfolio API request.
+ *
+ * Alchemy enforces THREE concurrent limits we have to satisfy:
+ *   1. ≤3 addresses per request
+ *   2. ≤20 networks per address
+ *   3. ≤20 (address × network) "slots" across the WHOLE request — this is
+ *      the constraint that bit us. With 12 networks per address, 2 addresses
+ *      already produce 24 slots and fail with
+ *      `"Maximum number of unique networks is 20"`.
+ *
+ * Therefore: keep it at **1 wallet per call** so we send 12 ≤ 20 slots
+ * deterministically across all input sizes. Each call still costs the same
+ * flat 360 CU as before, just less amortised — the free tier (30M CU/mo,
+ * 25 RPS) absorbs this easily for typical multi-wallet use.
+ */
+export const ADDRESSES_PER_BATCH = 1
 
 /** Safety cap on the pageKey pagination loop per batch. */
 const MAX_PAGES = 20

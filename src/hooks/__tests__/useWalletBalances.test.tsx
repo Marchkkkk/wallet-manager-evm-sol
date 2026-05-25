@@ -123,7 +123,12 @@ describe('useWalletBalances — no api key', () => {
 })
 
 describe('useWalletBalances — batching', () => {
-  it('3 wallets in one render → ONE batched Alchemy HTTP request', async () => {
+  it('3 wallets in one render → 3 Alchemy HTTP requests (1-per-wallet)', async () => {
+    // Alchemy enforces a ≤20 (addr × net) slot cap per request. With 12
+    // networks we MUST cap addresses-per-batch at 1; otherwise the API
+    // rejects with "Maximum number of unique networks is 20". So N wallets
+    // → N requests. The DataLoader batcher still coalesces concurrent
+    // queryFn calls — just into per-wallet batches rather than wider ones.
     let callCount = 0
     server.events.on('request:start', () => {
       callCount++
@@ -147,7 +152,7 @@ describe('useWalletBalances — batching', () => {
       { timeout: 3000 },
     )
 
-    expect(callCount).toBe(1)
+    expect(callCount).toBe(3)
   })
 })
 
@@ -320,7 +325,7 @@ describe('useWalletBalances — no infinite loop', () => {
 })
 
 describe('useWalletBalances — new wallet after first batch', () => {
-  it('adding a wallet AFTER first batch fires a second batched call with only the new wallet', async () => {
+  it('adding a wallet AFTER first batch fires another call carrying only the new wallet', async () => {
     let callCount = 0
     const observed: Array<{ address: string }[]> = []
     server.events.on('request:start', async ({ request }) => {
@@ -348,10 +353,15 @@ describe('useWalletBalances — new wallet after first batch', () => {
       },
       { timeout: 3000 },
     )
-    expect(callCount).toBe(1)
+    // ADDRESSES_PER_BATCH=1 → 2 wallets means 2 requests, each carrying
+    // exactly one address.
+    expect(callCount).toBe(2)
+    for (const sent of observed) {
+      expect(sent).toHaveLength(1)
+    }
 
-    // Now add a third wallet — should trigger a SECOND batched call,
-    // carrying only the new address.
+    // Now add a third wallet — should trigger ONE more call (1 wallet × 12
+    // networks fits in the limit), carrying only the new address.
     act(() => {
       useWalletStore.setState({
         wallets: [
@@ -378,9 +388,9 @@ describe('useWalletBalances — new wallet after first batch', () => {
       { timeout: 3000 },
     )
 
-    expect(callCount).toBe(2)
-    // The second call should only ask for the new wallet.
-    expect(observed[1]).toHaveLength(1)
-    expect(observed[1]?.[0]?.address.toLowerCase()).toBe(ADDR_C.toLowerCase())
+    expect(callCount).toBe(3)
+    // The new call must carry exactly the new wallet (not re-fetch others).
+    expect(observed[2]).toHaveLength(1)
+    expect(observed[2]?.[0]?.address.toLowerCase()).toBe(ADDR_C.toLowerCase())
   })
 })
