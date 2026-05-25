@@ -179,7 +179,11 @@ function buildEmptyNetworkSkeleton(): NetworkData[] {
  * balance, or unparseable).
  */
 export function mapAlchemyToken(t: AlchemyToken): TokenBalance | null {
-  if (t.error !== null) return null
+  // Only drop when there's an ACTUAL error string. Alchemy sometimes omits
+  // the field entirely (`undefined`) — that's a normal successful token,
+  // NOT a failure. Treating undefined as an error was dropping every
+  // legitimate token and showing wallets as $0.00.
+  if (typeof t.error === 'string' && t.error.length > 0) return null
 
   const rawDec = hexToDec(t.tokenBalance)
   if (rawDec === null || rawDec === '0') return null
@@ -386,8 +390,10 @@ export async function fetchPortfolioForWallets(args: {
       let mappedCount = 0
 
       for (const t of collected) {
-        // Per-token error (e.g. network not enabled for this app)
-        if (t.error !== null) {
+        // Per-token error (e.g. network not enabled for this app).
+        // `error` is `string | null | undefined` in real responses — only
+        // a NON-EMPTY string represents an actual failure.
+        if (typeof t.error === 'string' && t.error.length > 0) {
           droppedTokenError++
           console.warn(
             `[alchemy] token error on ${t.network} for ${t.address}: ${t.error}`,
