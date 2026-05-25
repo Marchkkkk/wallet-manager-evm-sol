@@ -549,11 +549,14 @@ describe('estimateNativeSendGasReserve', () => {
     const reserve = await estimateNativeSendGasReserve({
       slug: 'eth',
       alchemyApiKey: API_KEY,
+      signerAddress: TEST_SIGNER,
     })
     expect(reserve.mode).toBe('eip1559')
-    // 20% buffer on top of the raw 21_000 * maxFeePerGas number.
+    // 50% buffer on top of probe_gas * maxFeePerGas. Probe gas comes from
+    // eth_estimateGas which in the default jsonRpcServer returns 0x5208 (21000).
+    expect(reserve.gas).toBe(21_000n)
     expect(reserve.totalWei).toBe(
-      (21_000n * (baseline.maxFeePerGas ?? 0n) * 120n) / 100n,
+      (21_000n * (baseline.maxFeePerGas ?? 0n) * 150n) / 100n,
     )
   })
 
@@ -599,6 +602,16 @@ describe('estimateNativeSendGasReserve', () => {
             result: `0x${LEGACY_GAS_PRICE.toString(16)}`,
           })
         }
+        if (body.method === 'eth_estimateGas') {
+          return HttpResponse.json({
+            jsonrpc: '2.0',
+            id: body.id,
+            result: '0x5208', // 21000
+          })
+        }
+        if (body.method === 'eth_chainId') {
+          return HttpResponse.json({ jsonrpc: '2.0', id: body.id, result: '0x1' })
+        }
         return HttpResponse.json({
           jsonrpc: '2.0',
           id: body.id,
@@ -610,11 +623,72 @@ describe('estimateNativeSendGasReserve', () => {
     const reserve = await estimateNativeSendGasReserve({
       slug: 'eth',
       alchemyApiKey: API_KEY,
+      signerAddress: TEST_SIGNER,
     })
     expect(reserve.mode).toBe('legacy')
+    // 50% buffer applied to probe_gas (21000 from eth_estimateGas) * legacy gasPrice.
+    expect(reserve.gas).toBe(21_000n)
     expect(reserve.totalWei).toBe(
-      (21_000n * LEGACY_GAS_PRICE * 120n) / 100n,
+      (21_000n * LEGACY_GAS_PRICE * 150n) / 100n,
     )
+  })
+
+  it('falls back to per-chain default gas units when eth_estimateGas fails', async () => {
+    // ZKsync Era has a fallback of 500_000n in NATIVE_TRANSFER_GAS_FALLBACK.
+    server.use(
+      http.post(/g\.alchemy\.com\/v2\//, async ({ request }) => {
+        const body = (await request.json()) as JsonRpcBody
+        if (body.method === 'eth_estimateGas') {
+          return HttpResponse.json({
+            jsonrpc: '2.0',
+            id: body.id,
+            error: { code: -32000, message: 'unable to estimate' },
+          })
+        }
+        // EIP-1559 block + reasonable defaults for everything else
+        if (body.method === 'eth_getBlockByNumber') {
+          return HttpResponse.json({
+            jsonrpc: '2.0',
+            id: body.id,
+            result: {
+              number: '0x1',
+              hash: '0x' + '00'.repeat(32),
+              parentHash: '0x' + '00'.repeat(32),
+              nonce: '0x0000000000000000',
+              sha3Uncles: '0x' + '00'.repeat(32),
+              logsBloom: '0x' + '00'.repeat(256),
+              transactionsRoot: '0x' + '00'.repeat(32),
+              stateRoot: '0x' + '00'.repeat(32),
+              receiptsRoot: '0x' + '00'.repeat(32),
+              miner: '0x' + '00'.repeat(20),
+              difficulty: '0x0',
+              totalDifficulty: '0x0',
+              extraData: '0x',
+              size: '0x0',
+              gasLimit: '0x1c9c380',
+              gasUsed: '0x0',
+              timestamp: '0x0',
+              uncles: [],
+              transactions: [],
+              baseFeePerGas: '0x77359400',
+            },
+          })
+        }
+        if (body.method === 'eth_maxPriorityFeePerGas') {
+          return HttpResponse.json({ jsonrpc: '2.0', id: body.id, result: '0x3b9aca00' })
+        }
+        return HttpResponse.json({ jsonrpc: '2.0', id: body.id, result: '0x0' })
+      }),
+    )
+
+    const reserve = await estimateNativeSendGasReserve({
+      slug: 'zksync-era',
+      alchemyApiKey: API_KEY,
+      signerAddress: TEST_SIGNER,
+    })
+    // ZKsync fallback = 500_000n
+    expect(reserve.gas).toBe(500_000n)
+    expect(reserve.totalWei).toBeGreaterThan(0n)
   })
 })
 

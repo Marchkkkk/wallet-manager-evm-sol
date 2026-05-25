@@ -453,6 +453,7 @@ describe('SendForm — smart Max on native tokens', () => {
     const RESERVE_WEI = 10n ** 15n
     estimateReserveMock.mockResolvedValue({
       totalWei: RESERVE_WEI,
+      gas: 21_000n,
       mode: 'eip1559',
     })
 
@@ -484,11 +485,12 @@ describe('SendForm — smart Max on native tokens', () => {
     expect(note.textContent ?? '').toMatch(/0\.001/)
     expect(note.textContent ?? '').toMatch(/ETH/)
 
-    // Helper was invoked with the active chain + the api key.
+    // Helper was invoked with the active chain + the api key + signer.
     expect(estimateReserveMock).toHaveBeenCalledTimes(1)
     expect(estimateReserveMock).toHaveBeenCalledWith({
       slug: 'eth',
       alchemyApiKey: 'alch-test',
+      signerAddress: wallet.address,
     })
   })
 
@@ -496,6 +498,7 @@ describe('SendForm — smart Max on native tokens', () => {
     const user = userEvent.setup()
     estimateReserveMock.mockResolvedValue({
       totalWei: 10n ** 15n,
+      gas: 21_000n,
       mode: 'eip1559',
     })
 
@@ -524,6 +527,7 @@ describe('SendForm — smart Max on native tokens', () => {
     const user = userEvent.setup()
     estimateReserveMock.mockResolvedValue({
       totalWei: 10n ** 15n,
+      gas: 21_000n,
       mode: 'eip1559',
     })
 
@@ -549,6 +553,7 @@ describe('SendForm — smart Max on native tokens', () => {
     const user = userEvent.setup()
     estimateReserveMock.mockResolvedValue({
       totalWei: 10n ** 15n,
+      gas: 21_000n,
       mode: 'eip1559',
     })
 
@@ -573,6 +578,7 @@ describe('SendForm — smart Max on native tokens', () => {
     // Reserve: 0.001 ETH; balance: 0.0001 ETH → can't even pay gas.
     estimateReserveMock.mockResolvedValue({
       totalWei: 10n ** 15n,
+      gas: 21_000n,
       mode: 'eip1559',
     })
 

@@ -257,33 +257,84 @@ export async function estimateGasFee(args: {
 }
 
 /**
+/**
+ * Per-chain fallback gas units for a native send, used when `estimateGas`
+ * fails. L1-style chains use the canonical 21 000; L2s and ZK-rollups
+ * routinely consume 5-50× more due to pubdata / verifier overhead, so we
+ * pad those generously. ZKsync Era in particular has been observed at
+ * 200k-500k gas for a plain ETH transfer.
+ */
+const NATIVE_TRANSFER_GAS_FALLBACK: Record<string, bigint> = {
+  eth: 21_000n,
+  polygon: 21_000n,
+  bsc: 21_000n,
+  avalanche: 21_000n,
+  gnosis: 21_000n,
+  optimism: 30_000n,
+  base: 30_000n,
+  arbitrum: 80_000n,
+  linea: 50_000n,
+  zora: 30_000n,
+  'zksync-era': 500_000n,
+}
+
+/**
  * Estimate the wei to RESERVE when filling the "Max" amount for a native
- * token send. Standard ETH transfers use 21 000 gas — we multiply by the
- * current per-gas price (EIP-1559 max fee where available, else legacy
- * `gasPrice`) and apply a 20% safety buffer so a fee spike between estimate
- * and broadcast still leaves room.
+ * token send.
+ *
+ * Strategy:
+ *   1. Probe the chain's actual gas units with `estimateGas({ from, to: from, value: 1 })`
+ *      — a no-op self-send. This is chain-aware (e.g. ZKsync's L2 fee model
+ *      is captured automatically) instead of relying on a hardcoded 21 000.
+ *   2. Multiply by the live per-gas price (EIP-1559 max fee where available,
+ *      else legacy `gasPrice`).
+ *   3. Apply a 50% safety buffer so a fee spike or block-base-fee swing
+ *      between estimate and broadcast still leaves room.
+ *
+ * If the probe fails (no RPC, bad signer), fall back to the per-chain
+ * conservative units in {@link NATIVE_TRANSFER_GAS_FALLBACK}.
  *
  * The caller subtracts the returned `totalWei` from the user's native
  * balance before parsing the resulting human-units string back into the
  * amount field. `mode` is surfaced for diagnostics / future UI display.
- *
- * Implementation delegates to {@link estimateGasFee} so EIP-1559 vs legacy
- * detection (and any future per-chain quirks) stay in one place.
  */
 export async function estimateNativeSendGasReserve(args: {
   slug: ChainSlug
   alchemyApiKey: string
-}): Promise<{ totalWei: bigint; mode: 'eip1559' | 'legacy' }> {
-  // 21 000 = canonical gas budget for a plain native transfer (EIP-2200).
-  const NATIVE_TRANSFER_GAS = 21_000n
+  /**
+   * Signer address. Used as both `from` AND `to` in the gas-probe call so
+   * the estimate reflects the chain's real per-tx overhead. Required —
+   * without it we'd have to fall back to the hardcoded units immediately.
+   */
+  signerAddress: Address
+}): Promise<{ totalWei: bigint; gas: bigint; mode: 'eip1559' | 'legacy' }> {
+  const publicClient: PublicClient = getPublicClient(
+    args.slug,
+    args.alchemyApiKey,
+  )
+
+  let gas: bigint
+  try {
+    // Self-send probe with value=1 wei. value=0 sometimes short-circuits to
+    // a tiny estimate that doesn't reflect the chain's actual per-tx overhead.
+    gas = await publicClient.estimateGas({
+      account: args.signerAddress,
+      to: args.signerAddress,
+      value: 1n,
+    })
+  } catch {
+    gas = NATIVE_TRANSFER_GAS_FALLBACK[args.slug] ?? 100_000n
+  }
+
   const estimate = await estimateGasFee({
     slug: args.slug,
     alchemyApiKey: args.alchemyApiKey,
-    gas: NATIVE_TRANSFER_GAS,
+    gas,
   })
-  // 20% safety buffer on top of the live estimate.
-  const totalWei = (estimate.totalWei * 120n) / 100n
-  return { totalWei, mode: estimate.mode }
+  // 50% safety buffer — L2s' base fee can swing 2-3× block-to-block and
+  // ZKsync's L1-batch component can spike independently from L2 conditions.
+  const totalWei = (estimate.totalWei * 150n) / 100n
+  return { totalWei, gas, mode: estimate.mode }
 }
 
 /**

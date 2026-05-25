@@ -304,6 +304,7 @@ export function SendForm({
       const reserve = await estimateNativeSendGasReserve({
         slug: chainSlug as ChainSlug,
         alchemyApiKey,
+        signerAddress: wallet.address,
       })
 
       if (balanceWei <= reserve.totalWei) {
