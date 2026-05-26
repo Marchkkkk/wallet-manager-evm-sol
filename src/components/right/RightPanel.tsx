@@ -24,7 +24,7 @@ export function RightPanel(): React.ReactElement {
 
   return (
     <aside
-      className="flex flex-col h-full border-l border-border bg-background"
+      className="flex h-full w-full min-w-0 flex-col overflow-hidden border-l border-border bg-background"
       aria-label="Portfolio summary"
     >
       <GrandTotal />

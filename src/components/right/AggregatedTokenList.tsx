@@ -44,8 +44,12 @@ export function AggregatedTokenList(): React.ReactElement {
   }
 
   return (
-    <ScrollArea className="flex-1 min-h-0">
-      <ul className="flex flex-col py-1" role="listbox" aria-label="Aggregated tokens">
+    <ScrollArea className="flex-1 min-h-0 w-full">
+      <ul
+        className="flex w-full min-w-0 flex-col py-1"
+        role="listbox"
+        aria-label="Aggregated tokens"
+      >
         {filteredTokens.map((token) => (
           <TokenRow
             key={token.key}
