@@ -29,11 +29,28 @@ import { Label } from '@/components/ui/label'
  * — the same identifier the form uses internally to disambiguate native vs
  * ERC-20 tokens on the same chain.
  */
+/**
+ * Pinned gas params captured at Max-click time for a native send. When
+ * present, these flow through to `walletClient.sendTransaction` verbatim
+ * so viem's broadcast-time fee recompute can't push the chain's pre-validation
+ * formula `value + gas * maxFeePerGas > balance` above the reserve we
+ * already subtracted from `amount`. Absent for ERC-20 sends and for native
+ * sends where the user typed an amount manually (in which case viem
+ * estimates fresh, which is fine because there's headroom).
+ */
+export interface SendGasOverride {
+  gas: bigint
+  maxFeePerGas?: bigint
+  maxPriorityFeePerGas?: bigint
+  gasPrice?: bigint
+}
+
 export interface SendDraft {
   chainSlug: string
   tokenKey: string
   recipient: string
   amount: string
+  gasOverride?: SendGasOverride
 }
 
 export interface SendFormProps {
@@ -216,10 +233,18 @@ export function SendForm({
     null,
   )
 
-  // Clear the note whenever the user pivots the chain/token away from the
-  // one the reservation was computed against.
+  // Pinned gas params from the most recent native-Max click. We pass these
+  // verbatim into the eventual `sendNative` call so viem doesn't recompute
+  // (and potentially exceed) the fee budget the user already paid for via
+  // the subtracted reserve. Cleared identically to `gasReserveNote`.
+  const [gasOverride, setGasOverride] =
+    React.useState<SendGasOverride | null>(null)
+
+  // Clear the note + override whenever the user pivots the chain/token
+  // away from the one the reservation was computed against.
   React.useEffect(() => {
     setGasReserveNote(null)
+    setGasOverride(null)
   }, [chainSlug, tokenKey])
 
   const alchemyApiKey = useWalletStore((s) => s.apiKey)
@@ -245,6 +270,7 @@ export function SendForm({
       tokenKey,
       recipient: recipientNormalized,
       amount: amount.trim(),
+      ...(gasOverride !== null && { gasOverride }),
     })
   }
 
@@ -269,10 +295,13 @@ export function SendForm({
   const handleMax = async (): Promise<void> => {
     if (selectedToken === null) return
 
-    // ERC-20: trivial path, preserve existing behaviour.
+    // ERC-20: trivial path, preserve existing behaviour. Gas is paid in
+    // native (not the ERC-20), so there's nothing to reserve from the
+    // amount, and no override to pin.
     if (!selectedToken.isNative) {
       setAmount(selectedToken.amount)
       setGasReserveNote(null)
+      setGasOverride(null)
       return
     }
 
@@ -281,6 +310,7 @@ export function SendForm({
     if (!chainMeta) {
       setAmount(selectedToken.amount)
       setGasReserveNote(null)
+      setGasOverride(null)
       return
     }
     const nativeDecimals = chainMeta.nativeDecimals
@@ -296,6 +326,7 @@ export function SendForm({
       // Pathological balance string — fall back to the simple behaviour.
       setAmount(selectedToken.amount)
       setGasReserveNote(null)
+      setGasOverride(null)
       return
     }
 
@@ -311,6 +342,7 @@ export function SendForm({
         // Even a 21k-gas tx would overdraw — refuse to fill.
         setAmount('0')
         setGasReserveNote(null)
+        setGasOverride(null)
         toast.error('Balance too low to cover gas')
         return
       }
@@ -321,11 +353,26 @@ export function SendForm({
       setGasReserveNote(
         `Reserved ${formatTokenAmount(reserveHuman)} ${nativeSymbol} for gas`,
       )
+      // Pin the exact gas params we just subtracted — TransactionStatus
+      // forwards them to sendNative so viem can't drift up.
+      setGasOverride({
+        gas: reserve.gas,
+        ...(reserve.maxFeePerGas !== undefined && {
+          maxFeePerGas: reserve.maxFeePerGas,
+        }),
+        ...(reserve.maxPriorityFeePerGas !== undefined && {
+          maxPriorityFeePerGas: reserve.maxPriorityFeePerGas,
+        }),
+        ...(reserve.gasPrice !== undefined && { gasPrice: reserve.gasPrice }),
+      })
     } catch {
-      // RPC blew up — degrade to a fixed 1% buffer.
+      // RPC blew up — degrade to a fixed 1% buffer. No override pinning
+      // here: we don't have authoritative gas numbers in this branch, so
+      // we fall back to letting viem estimate fresh at broadcast time.
       const fallbackWei = (balanceWei * 99n) / 100n
       setAmount(formatUnits(fallbackWei, nativeDecimals))
       setGasReserveNote('Reserved 1% buffer for gas')
+      setGasOverride(null)
       toast.warning("Couldn't fetch gas price; reserved 1% buffer")
     } finally {
       setMaxLoading(false)
@@ -487,8 +534,10 @@ export function SendForm({
           aria-invalid={amount.trim() !== '' && (!amountParsed.ok || amountIsTooMuch)}
           onChange={(e) => {
             setAmount(e.target.value)
-            // Manual edit invalidates the previous Max calculation.
+            // Manual edit invalidates the previous Max calculation —
+            // both the visible note AND the pinned gas params.
             setGasReserveNote(null)
+            setGasOverride(null)
           }}
         />
         {gasReserveNote !== null && (

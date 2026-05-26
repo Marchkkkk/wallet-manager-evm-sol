@@ -327,6 +327,24 @@ const NATIVE_TRANSFER_GAS_FALLBACK: Record<string, bigint> = {
  * balance before parsing the resulting human-units string back into the
  * amount field. `mode` is surfaced for diagnostics / future UI display.
  */
+export interface NativeGasReserve {
+  /** Total wei reserved (gas × per-gas-price × buffer). */
+  totalWei: bigint
+  /** Gas units used in the calculation. */
+  gas: bigint
+  mode: 'eip1559' | 'legacy'
+  /**
+   * Per-gas fee bumped by the buffer. Pass this same value to
+   * `sendNative` / `sendErc20` so viem doesn't recompute (and potentially
+   * exceed) the budget at broadcast time. Set for `mode: 'eip1559'`.
+   */
+  maxFeePerGas?: bigint
+  /** Priority fee corresponding to `maxFeePerGas`. Set for `mode: 'eip1559'`. */
+  maxPriorityFeePerGas?: bigint
+  /** Legacy `gasPrice` (already bumped by the buffer). Set for `mode: 'legacy'`. */
+  gasPrice?: bigint
+}
+
 export async function estimateNativeSendGasReserve(args: {
   slug: ChainSlug
   alchemyApiKey: string
@@ -336,7 +354,7 @@ export async function estimateNativeSendGasReserve(args: {
    * without it we'd have to fall back to the hardcoded units immediately.
    */
   signerAddress: Address
-}): Promise<{ totalWei: bigint; gas: bigint; mode: 'eip1559' | 'legacy' }> {
+}): Promise<NativeGasReserve> {
   const publicClient: PublicClient = getPublicClient(
     args.slug,
     args.alchemyApiKey,
@@ -360,10 +378,41 @@ export async function estimateNativeSendGasReserve(args: {
     alchemyApiKey: args.alchemyApiKey,
     gas,
   })
-  // 50% safety buffer — L2s' base fee can swing 2-3× block-to-block and
-  // ZKsync's L1-batch component can spike independently from L2 conditions.
-  const totalWei = (estimate.totalWei * 150n) / 100n
-  return { totalWei, gas, mode: estimate.mode }
+
+  // 100% safety buffer. We bump the per-gas-price (not just the total)
+  // and FREEZE this exact maxFeePerGas into the eventual broadcast — so
+  // viem's own block-time recompute can't push the chain's pre-validation
+  // formula `value + gas * maxFeePerGas > balance` above the reserve we
+  // already subtracted. Previously 1.5x caused intermittent "insufficient
+  // MaxFeePerGas for sender balance" rejections on Gnosis / ZKsync where
+  // baseFee swings between blocks.
+  const BUFFER_NUM = 200n
+  const BUFFER_DEN = 100n
+
+  if (estimate.mode === 'eip1559' && estimate.maxFeePerGas !== undefined) {
+    const maxFeePerGas =
+      (estimate.maxFeePerGas * BUFFER_NUM) / BUFFER_DEN
+    const maxPriorityFeePerGas =
+      estimate.maxPriorityFeePerGas !== undefined
+        ? (estimate.maxPriorityFeePerGas * BUFFER_NUM) / BUFFER_DEN
+        : undefined
+    return {
+      totalWei: gas * maxFeePerGas,
+      gas,
+      mode: 'eip1559',
+      maxFeePerGas,
+      ...(maxPriorityFeePerGas !== undefined && { maxPriorityFeePerGas }),
+    }
+  }
+
+  // legacy
+  const gasPrice = ((estimate.gasPrice ?? 0n) * BUFFER_NUM) / BUFFER_DEN
+  return {
+    totalWei: gas * gasPrice,
+    gas,
+    mode: 'legacy',
+    gasPrice,
+  }
 }
 
 /**
@@ -426,13 +475,51 @@ export async function sendNative(args: {
   signerAddress: Address
   to: Address
   value: bigint
+  /**
+   * Optional explicit gas/fee parameters. When set, viem skips its own
+   * fee-recomputation and uses these verbatim — important when the caller
+   * has already subtracted these exact gas costs from the value (Max path).
+   * Mixing modes is fine: pass `gasPrice` for legacy chains, or
+   * `maxFeePerGas` + optional `maxPriorityFeePerGas` for EIP-1559.
+   */
+  gas?: bigint
+  maxFeePerGas?: bigint
+  maxPriorityFeePerGas?: bigint
+  gasPrice?: bigint
 }): Promise<Hex> {
   return withSigningClient(args, async (walletClient, account) => {
+    // viem rejects mixing legacy + EIP-1559 fee fields, so we branch
+    // on which one the caller supplied. If neither is supplied, viem
+    // estimates on its own (old behavior).
+    if (args.maxFeePerGas !== undefined) {
+      return walletClient.sendTransaction({
+        account,
+        to: args.to,
+        value: args.value,
+        chain: walletClient.chain,
+        ...(args.gas !== undefined && { gas: args.gas }),
+        maxFeePerGas: args.maxFeePerGas,
+        ...(args.maxPriorityFeePerGas !== undefined && {
+          maxPriorityFeePerGas: args.maxPriorityFeePerGas,
+        }),
+      })
+    }
+    if (args.gasPrice !== undefined) {
+      return walletClient.sendTransaction({
+        account,
+        to: args.to,
+        value: args.value,
+        chain: walletClient.chain,
+        ...(args.gas !== undefined && { gas: args.gas }),
+        gasPrice: args.gasPrice,
+      })
+    }
     return walletClient.sendTransaction({
       account,
       to: args.to,
       value: args.value,
       chain: walletClient.chain,
+      ...(args.gas !== undefined && { gas: args.gas }),
     })
   })
 }

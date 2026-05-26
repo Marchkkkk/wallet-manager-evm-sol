@@ -571,11 +571,17 @@ describe('estimateNativeSendGasReserve', () => {
       signerAddress: TEST_SIGNER,
     })
     expect(reserve.mode).toBe('eip1559')
-    // 50% buffer on top of probe_gas * maxFeePerGas. Probe gas comes from
+    // 100% buffer on top of probe_gas * maxFeePerGas. Probe gas comes from
     // eth_estimateGas which in the default jsonRpcServer returns 0x5208 (21000).
+    // The buffer is applied to the per-gas-price (so we can pin it on
+    // sendTransaction) — `totalWei = gas * maxFeePerGas_bumped`.
     expect(reserve.gas).toBe(21_000n)
     expect(reserve.totalWei).toBe(
-      (21_000n * (baseline.maxFeePerGas ?? 0n) * 150n) / 100n,
+      (21_000n * (baseline.maxFeePerGas ?? 0n) * 200n) / 100n,
+    )
+    // Pinned gas params for forwarding into sendNative.
+    expect(reserve.maxFeePerGas).toBe(
+      ((baseline.maxFeePerGas ?? 0n) * 200n) / 100n,
     )
   })
 
@@ -645,11 +651,12 @@ describe('estimateNativeSendGasReserve', () => {
       signerAddress: TEST_SIGNER,
     })
     expect(reserve.mode).toBe('legacy')
-    // 50% buffer applied to probe_gas (21000 from eth_estimateGas) * legacy gasPrice.
+    // 100% buffer applied to legacy gasPrice (gas * gasPrice_bumped).
     expect(reserve.gas).toBe(21_000n)
     expect(reserve.totalWei).toBe(
-      (21_000n * LEGACY_GAS_PRICE * 150n) / 100n,
+      (21_000n * LEGACY_GAS_PRICE * 200n) / 100n,
     )
+    expect(reserve.gasPrice).toBe((LEGACY_GAS_PRICE * 200n) / 100n)
   })
 
   it('falls back to per-chain default gas units when eth_estimateGas fails', async () => {

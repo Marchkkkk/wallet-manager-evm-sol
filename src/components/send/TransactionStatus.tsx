@@ -171,6 +171,21 @@ export function TransactionStatus({
               signerAddress: wallet.address,
               to,
               value: amountUnits,
+              // Forward the pinned gas params from the Max click — keeps
+              // viem's broadcast-time fee budget aligned with what we
+              // already subtracted from the balance.
+              ...(draft.gasOverride?.gas !== undefined && {
+                gas: draft.gasOverride.gas,
+              }),
+              ...(draft.gasOverride?.maxFeePerGas !== undefined && {
+                maxFeePerGas: draft.gasOverride.maxFeePerGas,
+              }),
+              ...(draft.gasOverride?.maxPriorityFeePerGas !== undefined && {
+                maxPriorityFeePerGas: draft.gasOverride.maxPriorityFeePerGas,
+              }),
+              ...(draft.gasOverride?.gasPrice !== undefined && {
+                gasPrice: draft.gasOverride.gasPrice,
+              }),
             })
           : await sendErc20({
               slug,
