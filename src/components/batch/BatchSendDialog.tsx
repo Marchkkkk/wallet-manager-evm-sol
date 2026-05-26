@@ -18,6 +18,7 @@ import {
   BatchSendPreview,
   type BatchExecutionItem,
 } from '@/components/batch/BatchSendPreview'
+import { BatchSendStatus } from '@/components/batch/BatchSendStatus'
 
 export interface BatchSendDialogProps {
   open: boolean
@@ -70,13 +71,35 @@ export function BatchSendDialog({
       setStep('form')
       setDraft(null)
       setExecutionItems(null)
+      setBroadcastInFlight(false)
     }
     prevOpenRef.current = open
   }, [open])
 
+  // Dismiss-guard: BatchSendStatus reports its in-flight window via this
+  // flag. While it's true, Escape / overlay click / X are ignored so the
+  // user can't lose progress mid-broadcast.
+  const [broadcastInFlight, setBroadcastInFlight] =
+    React.useState<boolean>(false)
+
+  const handleOpenChange = (next: boolean): void => {
+    if (!next && broadcastInFlight) return
+    onOpenChange(next)
+  }
+
+  const guardDismiss = (e: Event): void => {
+    if (broadcastInFlight) e.preventDefault()
+  }
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogContent
+        className="sm:max-w-lg"
+        showCloseButton={!broadcastInFlight}
+        onEscapeKeyDown={guardDismiss}
+        onInteractOutside={guardDismiss}
+        onPointerDownOutside={guardDismiss}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Layers className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
@@ -123,12 +146,21 @@ export function BatchSendDialog({
           <TokenVanished onBack={() => setStep('form')} />
         )}
 
-        {step === 'status' && draft !== null && executionItems !== null && (
-          <PlaceholderStatus
-            count={executionItems.length}
-            onDone={() => onOpenChange(false)}
-          />
-        )}
+        {step === 'status' &&
+          draft !== null &&
+          executionItems !== null &&
+          selectedToken !== null && (
+            <BatchSendStatus
+              draft={draft}
+              token={selectedToken}
+              selectedItems={executionItems}
+              onDone={() => {
+                setBroadcastInFlight(false)
+                onOpenChange(false)
+              }}
+              onInFlightChange={setBroadcastInFlight}
+            />
+          )}
       </DialogContent>
     </Dialog>
   )
@@ -161,31 +193,4 @@ function TokenVanished({
   )
 }
 
-/**
- * Temporary status placeholder — commit 4 replaces this with the real
- * `<BatchSendStatus />`. The placeholder displays the count of items the
- * preview handed off, just to verify the wiring is sound.
- */
-function PlaceholderStatus({
-  count,
-  onDone,
-}: {
-  count: number
-  onDone: () => void
-}): React.ReactElement {
-  return (
-    <div className="flex flex-col items-start gap-3 rounded-md border bg-card/40 p-3">
-      <p className="text-sm text-muted-foreground">
-        Status step — landing in the next commit. ({count}{' '}
-        {count === 1 ? 'wallet' : 'wallets'} queued.)
-      </p>
-      <button
-        type="button"
-        className="text-xs underline-offset-2 hover:underline"
-        onClick={onDone}
-      >
-        Close
-      </button>
-    </div>
-  )
-}
+
