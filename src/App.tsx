@@ -9,6 +9,7 @@ import { ThreeColumnLayout } from '@/components/layout/ThreeColumnLayout'
 import { LeftPanel } from '@/components/left/LeftPanel'
 import { CenterPanel } from '@/components/center/CenterPanel'
 import { RightPanel } from '@/components/right/RightPanel'
+import { BatchSendDialog } from '@/components/batch/BatchSendDialog'
 import { useWalletBalances } from '@/hooks/useWalletBalances'
 import { installUnloadCleanup } from '@/lib/pkVault'
 
@@ -38,9 +39,18 @@ function AppShell(): React.ReactElement {
     installUnloadCleanup()
   }, [])
 
+  // Batch Send dialog state lives here (App level) — the dialog spans many
+  // wallets so it doesn't belong on any single WalletCard. AppHeader holds
+  // the trigger button; this owns the open/close state.
+  const [batchOpen, setBatchOpen] = React.useState<boolean>(false)
+
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
-      <AppHeader />
+      <AppHeader
+        onOpenBatchSend={() => {
+          setBatchOpen(true)
+        }}
+      />
       <div className="flex-1 min-h-0">
         <ThreeColumnLayout
           left={<LeftPanel />}
@@ -49,6 +59,7 @@ function AppShell(): React.ReactElement {
         />
       </div>
       <ApiKeyDialog />
+      <BatchSendDialog open={batchOpen} onOpenChange={setBatchOpen} />
       <Toaster position="bottom-right" richColors closeButton />
     </div>
   )

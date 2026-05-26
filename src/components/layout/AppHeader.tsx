@@ -1,4 +1,4 @@
-import { Download, Wallet as WalletIcon } from 'lucide-react'
+import { Download, Layers, Wallet as WalletIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
@@ -6,9 +6,16 @@ import { SettingsTrigger } from '@/components/api-key/ApiKeyDialog'
 import { useWalletStore } from '@/stores/walletStore'
 import { downloadCsv, toCsv } from '@/lib/exportCsv'
 
-export function AppHeader(): React.ReactElement {
+interface AppHeaderProps {
+  /** Opens the BatchSendDialog mounted at App level. Hidden when undefined. */
+  onOpenBatchSend?: () => void
+}
+
+export function AppHeader({ onOpenBatchSend }: AppHeaderProps = {}): React.ReactElement {
   const wallets = useWalletStore((s) => s.wallets)
   const successCount = wallets.filter((w) => w.status === 'success' && w.data !== null).length
+  // Batch Send only makes sense when at least one wallet is signable.
+  const signableCount = wallets.filter((w) => w.canSign).length
 
   const handleExport = (): void => {
     if (successCount === 0) {
@@ -38,6 +45,19 @@ export function AppHeader(): React.ReactElement {
         </span>
       </div>
       <div className="flex items-center gap-1">
+        {onOpenBatchSend !== undefined && signableCount > 0 && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={onOpenBatchSend}
+            aria-label="Open batch send"
+            className="gap-1.5"
+            data-testid="batch-send-trigger"
+          >
+            <Layers className="h-4 w-4" aria-hidden />
+            <span className="hidden sm:inline">Batch Send</span>
+          </Button>
+        )}
         <Button
           variant="ghost"
           size="sm"
