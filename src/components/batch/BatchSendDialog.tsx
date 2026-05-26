@@ -9,10 +9,15 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 
+import { useBatchableTokens } from '@/hooks/useBatchableTokens'
 import {
   BatchSendForm,
   type BatchDraft,
 } from '@/components/batch/BatchSendForm'
+import {
+  BatchSendPreview,
+  type BatchExecutionItem,
+} from '@/components/batch/BatchSendPreview'
 
 export interface BatchSendDialogProps {
   open: boolean
@@ -42,6 +47,20 @@ export function BatchSendDialog({
 }: BatchSendDialogProps): React.ReactElement {
   const [step, setStep] = React.useState<Step>('form')
   const [draft, setDraft] = React.useState<BatchDraft | null>(null)
+  const [executionItems, setExecutionItems] = React.useState<
+    BatchExecutionItem[] | null
+  >(null)
+
+  // Resolve the chosen token from the live hook output — this guarantees
+  // the preview/status steps always see the FRESHEST holder list, even if
+  // a balance refresh happens mid-flow. If the token vanished (rare; the
+  // user would have had to disable a wallet between picks), we fall back
+  // to the form step.
+  const allBatchable = useBatchableTokens()
+  const selectedToken =
+    draft === null
+      ? null
+      : allBatchable.find((t) => t.key === draft.tokenKey) ?? null
 
   // Reset internal machine every time the dialog re-opens (mirrors
   // SendDialog's prevOpenRef pattern).
@@ -50,6 +69,7 @@ export function BatchSendDialog({
     if (open && !prevOpenRef.current) {
       setStep('form')
       setDraft(null)
+      setExecutionItems(null)
     }
     prevOpenRef.current = open
   }, [open])
@@ -85,12 +105,29 @@ export function BatchSendDialog({
           />
         )}
 
-        {step === 'preview' && draft !== null && (
-          <PlaceholderPreview onBack={() => setStep('form')} />
+        {step === 'preview' && draft !== null && selectedToken !== null && (
+          <BatchSendPreview
+            draft={draft}
+            token={selectedToken}
+            onBack={() => {
+              setStep('form')
+            }}
+            onConfirm={(items) => {
+              setExecutionItems(items)
+              setStep('status')
+            }}
+          />
         )}
 
-        {step === 'status' && draft !== null && (
-          <PlaceholderStatus onDone={() => onOpenChange(false)} />
+        {step === 'preview' && draft !== null && selectedToken === null && (
+          <TokenVanished onBack={() => setStep('form')} />
+        )}
+
+        {step === 'status' && draft !== null && executionItems !== null && (
+          <PlaceholderStatus
+            count={executionItems.length}
+            onDone={() => onOpenChange(false)}
+          />
         )}
       </DialogContent>
     </Dialog>
@@ -98,19 +135,20 @@ export function BatchSendDialog({
 }
 
 /**
- * Temporary preview placeholder — commit 3 replaces this with the real
- * `<BatchSendPreview />`. We mount it as a typed stub so the step machine
- * compiles and renders end-to-end during this commit's tests.
+ * Edge case: the user picked a token in the form step, then the underlying
+ * wallet refetch dropped it (zero balance after a transfer, etc). We don't
+ * want to crash — render a clear back affordance.
  */
-function PlaceholderPreview({
+function TokenVanished({
   onBack,
 }: {
   onBack: () => void
 }): React.ReactElement {
   return (
-    <div className="flex flex-col items-start gap-3 rounded-md border bg-card/40 p-3">
-      <p className="text-sm text-muted-foreground">
-        Preview step — landing in the next commit.
+    <div className="flex flex-col items-start gap-3 rounded-md border border-destructive/40 bg-destructive/5 p-3">
+      <p className="text-sm text-destructive">
+        Token no longer available — its holders may have refreshed to zero
+        balance. Go back and pick again.
       </p>
       <button
         type="button"
@@ -125,17 +163,21 @@ function PlaceholderPreview({
 
 /**
  * Temporary status placeholder — commit 4 replaces this with the real
- * `<BatchSendStatus />`.
+ * `<BatchSendStatus />`. The placeholder displays the count of items the
+ * preview handed off, just to verify the wiring is sound.
  */
 function PlaceholderStatus({
+  count,
   onDone,
 }: {
+  count: number
   onDone: () => void
 }): React.ReactElement {
   return (
     <div className="flex flex-col items-start gap-3 rounded-md border bg-card/40 p-3">
       <p className="text-sm text-muted-foreground">
-        Status step — landing in the next commit.
+        Status step — landing in the next commit. ({count}{' '}
+        {count === 1 ? 'wallet' : 'wallets'} queued.)
       </p>
       <button
         type="button"
