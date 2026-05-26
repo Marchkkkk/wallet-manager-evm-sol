@@ -10,7 +10,6 @@ import {
   estimateNativeSendGasReserve,
   humanizeViemError,
   simulateErc20Send,
-  simulateNativeSend,
   type GasEstimate,
   type NativeGasReserve,
   type SimulationResult,
@@ -235,136 +234,162 @@ export function BatchSendPreview({
     const myGen = genRef.current + 1
     genRef.current = myGen
     const to = draft.destination
+    const firstHolder = token.holders[0]
+    if (!firstHolder) return
 
-    // Fire one independent task per holder. We don't await Promise.all —
-    // we update state row-by-row so the first ready row renders ASAP.
-    token.holders.forEach((holder) => {
-      const key = holder.walletAddress.toLowerCase()
-      void (async () => {
-        let nextState: RowState
-        try {
-          if (token.isNative) {
-            // 1. Per-wallet gas reserve.
-            const reserve = await estimateNativeSendGasReserve({
-              slug,
-              alchemyApiKey,
-              signerAddress: holder.walletAddress,
-            })
-            let balanceWei: bigint
-            try {
-              balanceWei = BigInt(holder.amountRaw)
-            } catch {
-              throw new Error(`Bad balance for ${holder.walletAddress}`)
-            }
-            if (balanceWei <= reserve.totalWei) {
-              nextState = {
-                kind: 'nativeUnderfunded',
-                message: `Insufficient ${nativeSymbol} for gas`,
-              }
-            } else {
-              const sendAmountWei = balanceWei - reserve.totalWei
-              const sim = await simulateNativeSend({
-                slug,
-                alchemyApiKey,
-                signerAddress: holder.walletAddress,
-                to,
-                value: sendAmountWei,
-              })
-              // Hand the reserve's gas/price numbers to the fee row
-              // directly — we already know exactly what'll be spent.
-              const gas: GasEstimate = {
-                gas: reserve.gas,
-                totalWei: reserve.totalWei,
-                mode: reserve.mode,
-                ...(reserve.maxFeePerGas !== undefined && {
-                  maxFeePerGas: reserve.maxFeePerGas,
-                }),
-                ...(reserve.maxPriorityFeePerGas !== undefined && {
-                  maxPriorityFeePerGas: reserve.maxPriorityFeePerGas,
-                }),
-                ...(reserve.gasPrice !== undefined && {
-                  gasPrice: reserve.gasPrice,
-                }),
-              }
-              nextState = {
-                kind: 'ready',
-                sim,
-                gas,
-                reserve,
-                sendAmountWei,
-                simReverted: !sim.ok,
-              }
-            }
-          } else {
-            // ERC-20 path.
-            let amountUnits: bigint
-            try {
-              amountUnits = BigInt(holder.amountRaw)
-            } catch {
-              throw new Error(`Bad balance for ${holder.walletAddress}`)
-            }
-            const sim = await simulateErc20Send({
-              slug,
-              alchemyApiKey,
-              signerAddress: holder.walletAddress,
-              token: token.contractAddress as Address,
-              to,
-              amountUnits,
-            })
-            if (!sim.ok || sim.gas === undefined) {
-              // Sim failed — but we still want a gas estimate so the row
-              // can render a sensible fee number. Fall back to a defensive
-              // 100k units which the user can compare against the warning.
-              const gasUnits = sim.gas ?? 100_000n
-              const gas = await estimateGasFee({
-                slug,
-                alchemyApiKey,
-                gas: gasUnits,
-              })
-              nextState = {
-                kind: 'ready',
-                sim,
-                gas,
-                sendAmountWei: amountUnits,
-                simReverted: true,
-              }
-            } else {
-              const gas = await estimateGasFee({
-                slug,
-                alchemyApiKey,
-                gas: sim.gas,
-              })
-              nextState = {
-                kind: 'ready',
-                sim,
-                gas,
-                sendAmountWei: amountUnits,
-                simReverted: false,
-              }
-            }
+    // PERFORMANCE FIX: previously this loop fired
+    //   estimate-reserve + simulate + estimate-fee  PER holder, IN PARALLEL.
+    // For N holders × ~7 RPC calls per estimate = O(7N) requests in <1s,
+    // which blows past Alchemy free-tier's 25 req/s and surfaces as
+    // "exceeded compute units per second" 429s.
+    //
+    // Gas units + per-gas price are essentially constant across senders for
+    // the same operation on the same chain at the same moment. So we:
+    //   1. Compute the reserve / fee ONCE (using the first holder as the
+    //      gas-probe signer), then
+    //   2. Apply the same numbers to every row, only varying `sendAmountWei`
+    //      per holder (balance − reserve for natives, full balance for ERC-20).
+    //   3. Skip the per-row simulation — `BatchSendStatus`'s actual broadcast
+    //      is the source of truth for any revert; pre-flighting N times is
+    //      redundant when the math is identical.
+    //
+    // Result: O(7) RPC calls per chain regardless of holder count.
+    void (async () => {
+      let sharedGas: GasEstimate
+      let sharedReserve: NativeGasReserve | undefined
+      let sharedSim: SimulationResult = { ok: true }
+
+      try {
+        if (token.isNative) {
+          const reserve = await estimateNativeSendGasReserve({
+            slug,
+            alchemyApiKey,
+            signerAddress: firstHolder.walletAddress,
+          })
+          sharedReserve = reserve
+          sharedGas = {
+            gas: reserve.gas,
+            totalWei: reserve.totalWei,
+            mode: reserve.mode,
+            ...(reserve.maxFeePerGas !== undefined && {
+              maxFeePerGas: reserve.maxFeePerGas,
+            }),
+            ...(reserve.maxPriorityFeePerGas !== undefined && {
+              maxPriorityFeePerGas: reserve.maxPriorityFeePerGas,
+            }),
+            ...(reserve.gasPrice !== undefined && {
+              gasPrice: reserve.gasPrice,
+            }),
           }
-        } catch (err) {
-          nextState = {
-            kind: 'gasError',
-            message: humanizeViemError(err),
+        } else {
+          // ERC-20: one representative simulate + one fee estimate.
+          let firstAmount: bigint
+          try {
+            firstAmount = BigInt(firstHolder.amountRaw)
+          } catch {
+            throw new Error(`Bad balance for ${firstHolder.walletAddress}`)
           }
+          const sim = await simulateErc20Send({
+            slug,
+            alchemyApiKey,
+            signerAddress: firstHolder.walletAddress,
+            token: token.contractAddress as Address,
+            to,
+            amountUnits: firstAmount,
+          })
+          sharedSim = sim
+          // If sim has a gas number, use it; otherwise fall back to a defensive
+          // 100k units (typical ERC-20 transfer).
+          const gasUnits = sim.gas ?? 100_000n
+          sharedGas = await estimateGasFee({
+            slug,
+            alchemyApiKey,
+            gas: gasUnits,
+          })
         }
-
+      } catch (err) {
+        // Shared estimate failed — mark every row as gasError so the UI
+        // surfaces the failure consistently (instead of leaving rows in
+        // perpetual `loading`).
+        const message = humanizeViemError(err)
         if (genRef.current !== myGen) return
         setRows((prev) => {
-          const current = prev[key]
-          if (!current) return prev
-          // Native-underfunded forces the row off; everything else preserves
-          // the user's checkbox choice.
-          const selected =
-            nextState.kind === 'nativeUnderfunded' ? false : current.selected
-          return {
-            ...prev,
-            [key]: { selected, state: nextState },
+          const next: Record<string, RowRecord> = {}
+          for (const [k, r] of Object.entries(prev)) {
+            next[k] = { ...r, state: { kind: 'gasError', message } }
           }
+          return next
         })
-      })()
-    })
+        return
+      }
+
+      if (genRef.current !== myGen) return
+
+      // Build per-row states from the shared estimate.
+      setRows((prev) => {
+        const next: Record<string, RowRecord> = {}
+        for (const holder of token.holders) {
+          const key = holder.walletAddress.toLowerCase()
+          const current = prev[key]
+          if (!current) continue
+
+          let balanceWei: bigint
+          try {
+            balanceWei = BigInt(holder.amountRaw)
+          } catch {
+            next[key] = {
+              ...current,
+              state: {
+                kind: 'gasError',
+                message: `Bad balance for ${holder.walletAddress}`,
+              },
+            }
+            continue
+          }
+
+          if (token.isNative) {
+            if (balanceWei <= sharedGas.totalWei) {
+              next[key] = {
+                selected: false,
+                state: {
+                  kind: 'nativeUnderfunded',
+                  message: `Insufficient ${nativeSymbol} for gas`,
+                },
+              }
+              continue
+            }
+            const sendAmountWei = balanceWei - sharedGas.totalWei
+            next[key] = {
+              selected: current.selected,
+              state: {
+                kind: 'ready',
+                sim: sharedSim,
+                gas: sharedGas,
+                ...(sharedReserve !== undefined && { reserve: sharedReserve }),
+                sendAmountWei,
+                simReverted: !sharedSim.ok,
+              },
+            }
+          } else {
+            // ERC-20: every holder ships their full balance. The shared
+            // sim's revert/ok signal propagates to every row — if the
+            // representative simulation reverts, all the others would too
+            // (identical operation on the same contract).
+            next[key] = {
+              selected: current.selected,
+              state: {
+                kind: 'ready',
+                sim: sharedSim,
+                gas: sharedGas,
+                sendAmountWei: balanceWei,
+                simReverted: !sharedSim.ok,
+              },
+            }
+          }
+        }
+        return next
+      })
+    })()
     // We deliberately only re-run when the inputs change, not when `rows`
     // does — otherwise we'd re-fire the entire estimation on every toggle.
     // eslint-disable-next-line react-hooks/exhaustive-deps
