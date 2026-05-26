@@ -43,8 +43,19 @@ export function AggregatedTokenList(): React.ReactElement {
     )
   }
 
+  // Radix's ScrollArea Viewport wraps children in
+  // <div style="min-width:100%; display:table">. That display:table makes
+  // the wrapper grow to the WIDEST row's natural width (long token names →
+  // 600px+) rather than honoring the 380px panel cap. So the right-aligned
+  // amount/USD ends up PAST the visible viewport edge — invisible to the
+  // user even though the row is rendered.
+  //
+  // Override: force display:block on the Radix inner wrapper. We do it via
+  // the `data-slot` selector that lives on our shadcn ScrollArea Viewport
+  // (see src/components/ui/scroll-area.tsx) so it stays scoped to THIS
+  // ScrollArea instance, not Radix scroll areas globally.
   return (
-    <ScrollArea className="flex-1 min-h-0 w-full">
+    <ScrollArea className="flex-1 min-h-0 w-full [&_[data-slot=scroll-area-viewport]>div]:!block">
       <ul
         className="flex w-full min-w-0 flex-col py-1"
         role="listbox"
@@ -84,14 +95,14 @@ function TokenRow({
   const extraChainCount = token.chains.length - visibleChains.length
 
   return (
-    <li>
+    <li className="w-full min-w-0">
       <button
         type="button"
         onClick={onClick}
         role="option"
         aria-selected={selected}
         className={cn(
-          'group w-full flex items-start gap-3 px-3 py-2.5 cursor-pointer transition-colors text-left',
+          'group w-full min-w-0 flex items-start gap-3 px-3 py-2.5 cursor-pointer transition-colors text-left',
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
           selected ? 'bg-accent text-accent-foreground' : 'hover:bg-muted/50',
         )}
