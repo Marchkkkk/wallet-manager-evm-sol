@@ -90,7 +90,7 @@ export function WalletInput(): React.ReactElement {
     <div className="flex flex-col gap-2">
       <Textarea
         aria-label="Wallet addresses"
-        placeholder="Paste addresses or private keys (0x...) — one per line or comma-separated"
+        placeholder={`Paste any combination, one per line:\n• Address  (0x… 40 hex)\n• Private key  (0x… 64 hex)\n• Seed phrase  (12 / 15 / 18 / 21 / 24 BIP-39 words)`}
         value={value}
         onChange={(e) => {
           setValue(e.target.value)
@@ -112,8 +112,10 @@ export function WalletInput(): React.ReactElement {
           className="mt-0.5 h-3 w-3 shrink-0 text-muted-foreground"
         />
         <span>
-          Private keys stay in memory only. They are wiped when you close this
-          tab and are never sent over the network except to sign transactions.
+          Private keys and seed phrases stay in memory only — never written to
+          disk and never sent over the network except to sign transactions.
+          They are wiped when you close this tab. Seed phrases derive
+          account 0 (the standard MetaMask first address).
         </span>
       </p>
       <Button

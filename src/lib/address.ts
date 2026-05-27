@@ -1,7 +1,9 @@
 import { getAddress, isAddress } from 'viem'
 import type { Address } from '@/types'
 import {
+  deriveAccountFromMnemonic,
   deriveAddressFromPrivateKey,
+  isMnemonic,
   isPrivateKey,
 } from '@/lib/pkVault'
 
@@ -104,57 +106,100 @@ export interface ParsedBulkInput {
 }
 
 /**
- * Parse a bulk input string that can mix EVM addresses and private keys.
+ * Parse a bulk input string that can mix EVM addresses, private keys, AND
+ * BIP-39 mnemonics.
  *
- * Tokenisation re-uses {@link parseBulkAddresses} (comma / whitespace /
- * newline separators). For each token:
- *   - `0x` + 64 hex chars → treated as a private key, derived to its address
- *   - valid 40-hex address → checksummed and kept as-is
- *   - anything else       → pushed to `invalid`
+ * Strategy:
+ *   1. Split the input on NEWLINES first. This lets a single line contain
+ *      a 12/15/18/21/24-word mnemonic (which is space-separated) without
+ *      getting shredded into invalid tokens.
+ *   2. For each line, trim and classify:
+ *      - Whole line is a valid BIP-39 mnemonic → derive account 0
+ *        (BIP-44 path `m/44'/60'/0'/0/0`, MetaMask-compatible) and treat as
+ *        a signable entry. The PK is returned for storage in pkVault.
+ *      - Single token starting with 0x → split on commas/spaces and
+ *        classify each sub-token as an address (40-hex) or PK (64-hex).
+ *      - Otherwise → split on commas/spaces and run each sub-token through
+ *        the same address/PK classifier.
  *
  * Dedup is case-insensitive on the resulting address. When the same address
- * appears multiple times AND at least one occurrence was a private key, the
- * PK-bearing entry WINS the dedup — being signable beats being view-only.
+ * appears multiple times AND at least one occurrence was a private key (or
+ * a derived mnemonic), the PK-bearing entry WINS the dedup — being signable
+ * beats being view-only.
  */
 export function parseBulkInput(input: string): ParsedBulkInput {
-  const tokens = parseBulkAddresses(input)
-  // Track entries by lowercased address to dedupe across mixed PK/addr input.
+  // Track entries by lowercased address to dedupe across mixed input.
   const byAddress = new Map<string, ParsedEntry>()
   const invalid: string[] = []
   let duplicates = 0
 
-  for (const token of tokens) {
-    let entry: ParsedEntry | null = null
-
-    if (isPrivateKey(token)) {
-      try {
-        const address = deriveAddressFromPrivateKey(token)
-        entry = { address, privateKey: token.trim() }
-      } catch {
-        // Shouldn't happen because isPrivateKey already validated, but
-        // belt-and-braces: treat as invalid.
-        invalid.push(token)
-        continue
-      }
-    } else if (isAddress(token, { strict: false })) {
-      entry = { address: getAddress(token), privateKey: null }
-    } else {
-      invalid.push(token)
-      continue
-    }
-
+  const recordEntry = (entry: ParsedEntry): void => {
     const key = entry.address.toLowerCase()
     const existing = byAddress.get(key)
     if (!existing) {
       byAddress.set(key, entry)
-      continue
+      return
     }
-
     duplicates += 1
-    // PK-bearing entry wins dedup so callers learn the wallet is signable.
+    // PK-bearing (or mnemonic-derived) entry wins dedup so callers learn
+    // the wallet is signable.
     if (existing.privateKey === null && entry.privateKey !== null) {
       byAddress.set(key, entry)
     }
+  }
+
+  // Classify a single non-mnemonic token as address / PK / invalid.
+  const classifyToken = (token: string): void => {
+    if (isPrivateKey(token)) {
+      try {
+        const address = deriveAddressFromPrivateKey(token)
+        recordEntry({ address, privateKey: token.trim() })
+        return
+      } catch {
+        invalid.push(token)
+        return
+      }
+    }
+    if (isAddress(token, { strict: false })) {
+      recordEntry({ address: getAddress(token), privateKey: null })
+      return
+    }
+    invalid.push(token)
+  }
+
+  // Pre-tokenise into lines so we can spot multi-word mnemonics before the
+  // space-splitter shreds them.
+  const lines = input.split(/\r?\n/)
+  for (const rawLine of lines) {
+    const line = rawLine.trim()
+    if (line.length === 0) continue
+
+    // Single token (no internal whitespace) → straight to classifier.
+    if (!/\s/.test(line)) {
+      // The line might still contain commas (e.g. "0xabc,0xdef") so use
+      // parseBulkAddresses to split on commas + whitespace.
+      for (const token of parseBulkAddresses(line)) classifyToken(token)
+      continue
+    }
+
+    // Multi-token line: try mnemonic first.
+    if (isMnemonic(line)) {
+      try {
+        const derived = deriveAccountFromMnemonic(line)
+        recordEntry({
+          address: derived.address,
+          privateKey: derived.privateKey,
+        })
+        continue
+      } catch {
+        // Defensive — isMnemonic already validated, but if derivation fails
+        // for any reason fall through to per-token classification (which
+        // will mark each word as invalid).
+      }
+    }
+
+    // Otherwise, treat as a comma/space-separated list of addresses/PKs.
+    for (const token of parseBulkAddresses(line)) classifyToken(token)
   }
 
   return {

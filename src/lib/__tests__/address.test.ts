@@ -286,4 +286,57 @@ describe('parseBulkInput', () => {
       ADDR_HH1,
     ])
   })
+
+  // ---- BIP-39 mnemonic handling ----
+
+  // Canonical Hardhat / Anvil mnemonic — derives `ADDR_HH0` at addressIndex=0.
+  const HH_MNEMONIC =
+    'test test test test test test test test test test test junk'
+
+  it('parses a single-line mnemonic and derives account 0 as a signable entry', () => {
+    const result = parseBulkInput(HH_MNEMONIC)
+    expect(result.entries).toHaveLength(1)
+    expect(result.entries[0]?.address).toBe(ADDR_HH0)
+    expect(result.entries[0]?.privateKey).toBe(PK_HH0)
+    expect(result.invalid).toHaveLength(0)
+  })
+
+  it('parses a mnemonic on its own line in a multi-line input alongside addresses', () => {
+    const input = `${A_LOWER}\n${HH_MNEMONIC}\n${B_CHECKSUM}`
+    const result = parseBulkInput(input)
+    const addrs = result.entries.map((e) => e.address)
+    expect(addrs).toContain(A_CHECKSUM)
+    expect(addrs).toContain(B_CHECKSUM)
+    expect(addrs).toContain(ADDR_HH0)
+    // The mnemonic-derived entry carries a private key; the addresses do not.
+    const derived = result.entries.find((e) => e.address === ADDR_HH0)
+    expect(derived?.privateKey).toBe(PK_HH0)
+    expect(result.invalid).toHaveLength(0)
+  })
+
+  it('mnemonic-derived entry wins dedup over a bare address for the same wallet', () => {
+    // The mnemonic derives ADDR_HH0; we also paste ADDR_HH0 separately as
+    // view-only. The merged entry must be signable.
+    const input = `${ADDR_HH0}\n${HH_MNEMONIC}`
+    const result = parseBulkInput(input)
+    expect(result.entries).toHaveLength(1)
+    expect(result.duplicates).toBe(1)
+    expect(result.entries[0]?.privateKey).toBe(PK_HH0)
+  })
+
+  it('rejects a 12-word line whose words are not in the BIP-39 wordlist', () => {
+    const input = 'zzz zzz zzz zzz zzz zzz zzz zzz zzz zzz zzz zzz'
+    const result = parseBulkInput(input)
+    // Falls through to per-token classification — each "zzz" is invalid.
+    expect(result.entries).toHaveLength(0)
+    expect(result.invalid.length).toBeGreaterThan(0)
+  })
+
+  it('tolerates extra whitespace inside a pasted mnemonic line', () => {
+    const messy =
+      '  test test\ttest  test test test test test test test test JUNK '
+    const result = parseBulkInput(messy)
+    expect(result.entries).toHaveLength(1)
+    expect(result.entries[0]?.address).toBe(ADDR_HH0)
+  })
 })

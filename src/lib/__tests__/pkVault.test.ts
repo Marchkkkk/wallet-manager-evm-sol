@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Address } from '@/types'
 import {
   clearAll,
+  deriveAccountFromMnemonic,
   deriveAddressFromPrivateKey,
   hasKey,
   installUnloadCleanup,
+  isMnemonic,
   isPrivateKey,
   removeKey,
   setKey,
@@ -189,9 +191,11 @@ describe('vault never exposes raw key value via module exports', () => {
     expect(exported).toEqual(
       [
         'clearAll',
+        'deriveAccountFromMnemonic',
         'deriveAddressFromPrivateKey',
         'hasKey',
         'installUnloadCleanup',
+        'isMnemonic',
         'isPrivateKey',
         'removeKey',
         'setKey',
@@ -199,6 +203,77 @@ describe('vault never exposes raw key value via module exports', () => {
         'withKey',
       ].sort(),
     )
+  })
+})
+
+// ---------------------------------------------------------------------------
+// BIP-39 mnemonic vectors.
+// PUBLIC test vector — this seed is widely published in BIP-39 test fixtures
+// and Hardhat default config; NEVER use it for real funds.
+//   Hardhat default: https://hardhat.org/hardhat-network/docs/reference#accounts
+// Account 0 derived via path m/44'/60'/0'/0/0.
+// ---------------------------------------------------------------------------
+const HH_MNEMONIC =
+  'test test test test test test test test test test test junk'
+const HH_MNEMONIC_ACCT0_ADDR: Address =
+  '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266'
+const HH_MNEMONIC_ACCT0_PK =
+  '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80'
+
+describe('isMnemonic', () => {
+  it('accepts the canonical Hardhat 12-word mnemonic', () => {
+    expect(isMnemonic(HH_MNEMONIC)).toBe(true)
+  })
+
+  it('normalizes case and extra whitespace before validating', () => {
+    expect(isMnemonic('  TEST  test\tTEST test test test test test test test test JUNK  ')).toBe(
+      true,
+    )
+  })
+
+  it('rejects strings whose word count is not in {12, 15, 18, 21, 24}', () => {
+    expect(isMnemonic('test test test')).toBe(false) // 3
+    expect(isMnemonic('a b c d e f g h i j k l m')).toBe(false) // 13
+  })
+
+  it('rejects 12-word strings whose words are not in the BIP-39 wordlist', () => {
+    // 12 "words" that aren't in the English wordlist — viem rejects on
+    // wordlist validation before even reaching checksum bits.
+    expect(
+      isMnemonic('zzz zzz zzz zzz zzz zzz zzz zzz zzz zzz zzz zzz'),
+    ).toBe(false)
+  })
+
+  it('rejects empty / whitespace-only input', () => {
+    expect(isMnemonic('')).toBe(false)
+    expect(isMnemonic('   \n  \t ')).toBe(false)
+  })
+})
+
+describe('deriveAccountFromMnemonic', () => {
+  it('derives Hardhat account 0 (path m/44/60/0/0/0)', () => {
+    const { address, privateKey } = deriveAccountFromMnemonic(HH_MNEMONIC)
+    expect(address).toBe(HH_MNEMONIC_ACCT0_ADDR)
+    expect(privateKey).toBe(HH_MNEMONIC_ACCT0_PK)
+  })
+
+  it('derives a different address at addressIndex=1', () => {
+    const acct0 = deriveAccountFromMnemonic(HH_MNEMONIC, 0)
+    const acct1 = deriveAccountFromMnemonic(HH_MNEMONIC, 1)
+    expect(acct0.address).not.toBe(acct1.address)
+  })
+
+  it('throws on invalid mnemonic', () => {
+    expect(() => deriveAccountFromMnemonic('foo bar baz')).toThrowError(
+      /BIP-39 mnemonic/i,
+    )
+  })
+
+  it('tolerates extra whitespace / case mismatch', () => {
+    const { address } = deriveAccountFromMnemonic(
+      '  TEST  test test test test test test test test test test JUNK  ',
+    )
+    expect(address).toBe(HH_MNEMONIC_ACCT0_ADDR)
   })
 })
 
