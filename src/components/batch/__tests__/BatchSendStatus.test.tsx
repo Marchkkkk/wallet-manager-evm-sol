@@ -178,6 +178,7 @@ function renderStatus(
   handlers: {
     onDone?: () => void
     onInFlightChange?: (b: boolean) => void
+    concurrentTasks?: number
   } = {},
 ): ReturnType<typeof render> {
   return render(
@@ -186,11 +187,31 @@ function renderStatus(
         draft={draftFor(token)}
         token={token}
         selectedItems={items}
+        concurrentTasks={handlers.concurrentTasks}
         onDone={handlers.onDone ?? (() => {})}
         onInFlightChange={handlers.onInFlightChange}
       />
     </TooltipProvider>,
   )
+}
+
+/**
+ * Tiny deferred-promise helper used to gate broadcast resolution so the
+ * tests can observe the in-flight window deterministically. Each holder
+ * gets its own deferred; the test calls `.resolve(hash)` to release one
+ * task at a time.
+ */
+interface Deferred<T> {
+  promise: Promise<T>
+  resolve: (value: T) => void
+}
+
+function makeDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((r) => {
+    resolve = r
+  })
+  return { promise, resolve }
 }
 
 function makeReceipt(
@@ -465,5 +486,268 @@ describe('BatchSendStatus — onDone callback', () => {
     })
     await user.click(screen.getByRole('button', { name: /^close$/i }))
     expect(onDone).toHaveBeenCalledTimes(1)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Parallel execution via p-limit
+// ---------------------------------------------------------------------------
+
+describe('BatchSendStatus — parallel execution', () => {
+  const HOLDER_D: Address = '0x4444444444444444444444444444444444444444'
+  const HOLDER_E: Address = '0x5555555555555555555555555555555555555555'
+  const HASH_D =
+    '0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd' as const
+  const HASH_E =
+    '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' as const
+
+  it('runs at most `concurrentTasks` broadcasts in flight at once', async () => {
+    // 5 holders, concurrentTasks=3 → at the peak, 3 sends must be active
+    // and 2 must still be queued.
+    const deferreds = [
+      makeDeferred<`0x${string}`>(),
+      makeDeferred<`0x${string}`>(),
+      makeDeferred<`0x${string}`>(),
+      makeDeferred<`0x${string}`>(),
+      makeDeferred<`0x${string}`>(),
+    ]
+    let inFlight = 0
+    let maxInFlight = 0
+    sendErc20Mock.mockImplementation((args) => {
+      inFlight += 1
+      if (inFlight > maxInFlight) maxInFlight = inFlight
+      // Match the holder to its deferred by address.
+      const idx = [HOLDER_A, HOLDER_B, HOLDER_C, HOLDER_D, HOLDER_E].indexOf(
+        args.signerAddress,
+      )
+      const d = deferreds[idx]
+      if (!d) throw new Error(`no deferred for ${args.signerAddress}`)
+      return d.promise.finally(() => {
+        inFlight -= 1
+      })
+    })
+    waitForReceiptMock.mockImplementation(async ({ hash }) =>
+      makeReceipt(hash),
+    )
+
+    const token = makeErc20Token()
+    const items = [
+      makeItem(HOLDER_A),
+      makeItem(HOLDER_B),
+      makeItem(HOLDER_C),
+      makeItem(HOLDER_D),
+      makeItem(HOLDER_E),
+    ]
+    renderStatus(token, items, { concurrentTasks: 3 })
+
+    // Wait for the parallel wave to fire — sendErc20 should be called 3x
+    // (the cap), no more, until we resolve the first deferreds.
+    await waitFor(() => {
+      expect(sendErc20Mock).toHaveBeenCalledTimes(3)
+    })
+    expect(maxInFlight).toBe(3)
+
+    // 3 rows are simultaneously in `signing` or `pending`.
+    const signingOrPending = screen
+      .queryAllByText(/^(Signing…|Waiting for receipt…)$/i)
+      .length
+    expect(signingOrPending).toBe(3)
+    // Two rows still queued.
+    expect(screen.getAllByText(/^Queued$/i)).toHaveLength(2)
+
+    // Release them in order so the queue drains.
+    const hashes = [HASH_A, HASH_B, HASH_C, HASH_D, HASH_E]
+    for (let i = 0; i < deferreds.length; i++) {
+      deferreds[i]!.resolve(hashes[i]!)
+    }
+
+    await waitFor(() => {
+      expect(screen.getAllByText(/^Confirmed$/i)).toHaveLength(5)
+    })
+    // Never exceeded the cap even after all five completed.
+    expect(maxInFlight).toBe(3)
+    expect(sendErc20Mock).toHaveBeenCalledTimes(5)
+  })
+
+  it('with Stop pressed mid-flight: queued tasks skip, in-flight finish', async () => {
+    // 4 holders, concurrentTasks=2. We resolve A immediately, then press
+    // Stop. B is in-flight → completes; C + D are queued → skipped.
+    const deferredA = makeDeferred<`0x${string}`>()
+    const deferredB = makeDeferred<`0x${string}`>()
+    sendErc20Mock.mockImplementation((args) => {
+      if (args.signerAddress === HOLDER_A) return deferredA.promise
+      if (args.signerAddress === HOLDER_B) return deferredB.promise
+      // C and D should never be called — they should skip without running.
+      throw new Error(`unexpected broadcast for ${args.signerAddress}`)
+    })
+    waitForReceiptMock.mockImplementation(async ({ hash }) =>
+      makeReceipt(hash),
+    )
+
+    const token = makeErc20Token()
+    const items = [
+      makeItem(HOLDER_A),
+      makeItem(HOLDER_B),
+      makeItem(HOLDER_C),
+      makeItem(HOLDER_D),
+    ]
+    renderStatus(token, items, { concurrentTasks: 2 })
+    const user = userEvent.setup()
+
+    // Wait for A + B to enter signing.
+    await waitFor(() => {
+      expect(sendErc20Mock).toHaveBeenCalledTimes(2)
+    })
+
+    // Press Stop. A + B are still in flight; C + D haven't started.
+    await user.click(
+      screen.getByRole('button', { name: /stop after current/i }),
+    )
+
+    // Resolve the in-flight broadcasts so the tasks complete.
+    deferredA.resolve(HASH_A)
+    deferredB.resolve(HASH_B)
+
+    await waitFor(() => {
+      // A + B confirmed, C + D skipped → all four terminal.
+      expect(
+        screen.getByRole('button', { name: /^close$/i }),
+      ).toBeEnabled()
+    })
+    expect(screen.getAllByText(/^Confirmed$/i)).toHaveLength(2)
+    expect(screen.getAllByText(/^Skipped$/i)).toHaveLength(2)
+    // C + D never broadcast.
+    expect(sendErc20Mock).toHaveBeenCalledTimes(2)
+  })
+
+  it('silently clamps concurrentTasks above the max to 10', async () => {
+    // 12 holders, concurrentTasks=15 (above max). At the peak we expect
+    // EXACTLY 10 broadcasts in flight — never 11+, never 15.
+    const holders = Array.from({ length: 12 }, (_, i) => {
+      const addr = ('0x' + String(i + 1).padStart(40, '0')) as Address
+      return makeItem(addr)
+    })
+    const deferreds = holders.map(() => makeDeferred<`0x${string}`>())
+    let inFlight = 0
+    let maxInFlight = 0
+    sendErc20Mock.mockImplementation((args) => {
+      const idx = holders.findIndex((h) => h.walletAddress === args.signerAddress)
+      inFlight += 1
+      if (inFlight > maxInFlight) maxInFlight = inFlight
+      return deferreds[idx]!.promise.finally(() => {
+        inFlight -= 1
+      })
+    })
+    waitForReceiptMock.mockImplementation(async ({ hash }) =>
+      makeReceipt(hash),
+    )
+
+    const token = makeErc20Token()
+    renderStatus(token, holders, { concurrentTasks: 15 })
+
+    // Allow the first wave to fire — should saturate at 10, not 15.
+    await waitFor(() => {
+      expect(sendErc20Mock).toHaveBeenCalledTimes(10)
+    })
+    expect(maxInFlight).toBe(10)
+
+    // Drain everything.
+    for (let i = 0; i < holders.length; i++) {
+      deferreds[i]!.resolve(
+        ('0x' + 'a'.repeat(64).slice(0, 63) + String(i)) as `0x${string}`,
+      )
+    }
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /^close$/i }),
+      ).toBeEnabled()
+    })
+    expect(maxInFlight).toBe(10)
+    expect(sendErc20Mock).toHaveBeenCalledTimes(12)
+  })
+
+  it('clamps concurrentTasks of 0 to 1 (still progresses)', async () => {
+    sendErc20Mock
+      .mockResolvedValueOnce(HASH_A)
+      .mockResolvedValueOnce(HASH_B)
+    waitForReceiptMock
+      .mockResolvedValueOnce(makeReceipt(HASH_A))
+      .mockResolvedValueOnce(makeReceipt(HASH_B))
+
+    const token = makeErc20Token()
+    renderStatus(
+      token,
+      [makeItem(HOLDER_A), makeItem(HOLDER_B)],
+      { concurrentTasks: 0 },
+    )
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /^close$/i }),
+      ).toBeEnabled()
+    })
+    expect(screen.getAllByText(/^Confirmed$/i)).toHaveLength(2)
+  })
+
+  it('clamps NaN concurrentTasks to 1', async () => {
+    sendErc20Mock.mockResolvedValueOnce(HASH_A)
+    waitForReceiptMock.mockResolvedValueOnce(makeReceipt(HASH_A))
+
+    const token = makeErc20Token()
+    renderStatus(token, [makeItem(HOLDER_A)], {
+      concurrentTasks: Number.NaN,
+    })
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /^close$/i }),
+      ).toBeEnabled()
+    })
+    expect(screen.getByText(/^Confirmed$/i)).toBeInTheDocument()
+  })
+
+  it('with concurrentTasks=1 behaves identically to sequential', async () => {
+    // Only one send may be in flight at a time. Use deferreds to assert it.
+    const deferredA = makeDeferred<`0x${string}`>()
+    const deferredB = makeDeferred<`0x${string}`>()
+    let inFlight = 0
+    let maxInFlight = 0
+    sendErc20Mock.mockImplementation((args) => {
+      inFlight += 1
+      if (inFlight > maxInFlight) maxInFlight = inFlight
+      const d = args.signerAddress === HOLDER_A ? deferredA : deferredB
+      return d.promise.finally(() => {
+        inFlight -= 1
+      })
+    })
+    waitForReceiptMock.mockImplementation(async ({ hash }) =>
+      makeReceipt(hash),
+    )
+
+    const token = makeErc20Token()
+    renderStatus(
+      token,
+      [makeItem(HOLDER_A), makeItem(HOLDER_B)],
+      { concurrentTasks: 1 },
+    )
+
+    // Only the first send fires.
+    await waitFor(() => {
+      expect(sendErc20Mock).toHaveBeenCalledTimes(1)
+    })
+    expect(maxInFlight).toBe(1)
+
+    deferredA.resolve(HASH_A)
+    await waitFor(() => {
+      expect(sendErc20Mock).toHaveBeenCalledTimes(2)
+    })
+    deferredB.resolve(HASH_B)
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /^close$/i }),
+      ).toBeEnabled()
+    })
+    expect(maxInFlight).toBe(1)
   })
 })

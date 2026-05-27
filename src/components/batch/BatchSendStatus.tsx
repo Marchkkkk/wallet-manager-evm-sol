@@ -7,6 +7,7 @@ import {
   RotateCcw,
   X,
 } from 'lucide-react'
+import pLimit from 'p-limit'
 import { toast } from 'sonner'
 import type { Hex, TransactionReceipt } from 'viem'
 
@@ -26,15 +27,16 @@ import { cn } from '@/lib/utils'
 import type { BatchableToken } from '@/hooks/useBatchableTokens'
 import type { BatchDraft } from '@/components/batch/BatchSendForm'
 import type { BatchExecutionItem } from '@/components/batch/BatchSendPreview'
+import { clampConcurrency } from '@/components/batch/BatchSendPreview'
 
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Separator } from '@/components/ui/separator'
 
 /**
- * Per-wallet broadcast state. Sequential within a batch, so at most one
- * `signing`/`pending` exists at any moment, but past states stick around for
- * the user to scan after the fact.
+ * Per-wallet broadcast state. With user-chosen concurrency multiple rows
+ * can sit in `signing` / `pending` at the same moment; past states stick
+ * around for the user to scan after the fact.
  */
 export type PerWalletState =
   | { kind: 'queued' }
@@ -52,12 +54,8 @@ export interface BatchSendStatusProps {
   /**
    * User-chosen parallelism limit from the preview step. Expected in
    * `[BATCH_CONCURRENCY_MIN, BATCH_CONCURRENCY_MAX]` but the broadcast
-   * loop re-clamps defensively before constructing the p-limit instance.
-   *
-   * NOTE: this prop is wired through in the same commit that introduces
-   * the preview UI but isn't read by the sequential loop yet — the
-   * parallel execution lands in a follow-up commit so each step stays
-   * green on its own.
+   * loop re-clamps defensively before constructing the p-limit instance
+   * (defends against direct programmatic mounts that bypass the input).
    */
   concurrentTasks?: number
   onDone: () => void
@@ -71,20 +69,33 @@ export interface BatchSendStatusProps {
 }
 
 /**
- * Step 3 of the batch flow: sequential broadcast + receipt-wait, with a
- * Stop affordance and a final summary toast.
+ * Step 3 of the batch flow: parallel-throttled broadcast + receipt-wait,
+ * with a Stop affordance and a final summary toast.
  *
- * Why sequential (not parallel):
- *   1. The user can press Stop between waves — impossible with `Promise.all`.
- *   2. Each broadcast/receipt window is its own visible step, so the
- *      progress bar feels honest.
- *   3. Some chains rate-limit aggressive broadcasts from the same IP; the
- *      one-tx-at-a-time pace dodges accidental 429s on the receipt path.
+ * Concurrency model:
+ *   - The preview step hands us `concurrentTasks` (default 1, range 1-10).
+ *     We construct a fresh `p-limit(N)` per mount and submit ONE task per
+ *     wallet to it. p-limit then keeps at most N tasks running at once;
+ *     the rest queue inside p-limit's internal FIFO.
+ *   - Each wallet's task is the same flow as before:
+ *       signing → pending → waitForReceipt → confirmed | failed.
+ *   - Per-row state is keyed by lowercase wallet address, so concurrent
+ *     `setStates` updates for different rows never race: each call is a
+ *     functional update that touches a single key in the record.
+ *
+ * Stop semantics:
+ *   - `stopRequestedRef.current = true` is the kill-switch. When a queued
+ *     task is finally unwrapped by p-limit it inspects the ref FIRST and
+ *     marks itself `'skipped'` without doing any network work.
+ *   - Tasks that have already entered `runOneWallet` are NOT cancelled —
+ *     viem has no clean abort path for an in-flight signing/broadcast,
+ *     and abandoning a hash mid-wait would leave the user with an unknown
+ *     on-chain state. They complete naturally and report their result.
  *
  * Why we DON'T abort on a single failure:
  *   Each wallet is independent. If wallet 3 of 8 has a revert, wallets
  *   4-8 might still succeed (e.g. different ERC-20 allowance state). We
- *   record the failure, console.error the raw err, and keep going.
+ *   record the failure, console.error the raw err, and let the rest run.
  *
  * Why `retryWallet` only fires for confirmed sends:
  *   `retryWallet` clears the wallet's data + bumps the retry nonce, which
@@ -97,14 +108,10 @@ export function BatchSendStatus({
   draft,
   token,
   selectedItems,
-  concurrentTasks: _concurrentTasks,
+  concurrentTasks,
   onDone,
   onInFlightChange,
 }: BatchSendStatusProps): React.ReactElement {
-  // Underscore-prefixed so TS's noUnusedLocals stays happy. The next commit
-  // replaces the sequential loop below with a p-limit-throttled parallel
-  // map that consumes this value.
-  void _concurrentTasks
   const alchemyApiKey = useWalletStore((s) => s.apiKey)
   const retryWallet = useWalletStore((s) => s.retryWallet)
 
@@ -159,125 +166,152 @@ export function BatchSendStatus({
       return
     }
 
-    void (async () => {
-      let confirmedCount = 0
-      let failedCount = 0
-      let skippedCount = 0
+    // Per-row outcome — accumulated as each task in the parallel map
+    // resolves, then summarised in the final toast. Counters are plain
+    // numbers (no atomicity concern: each task only ever increments one).
+    const counters = {
+      confirmed: 0,
+      failed: 0,
+      skipped: 0,
+    }
 
-      for (const item of selectedItems) {
-        const key = item.walletAddress.toLowerCase()
-        if (stopRequestedRef.current) {
-          // Everything from here onward gets marked skipped.
-          setStates((prev) => ({ ...prev, [key]: { kind: 'skipped' } }))
-          skippedCount += 1
-          continue
-        }
-        setStates((prev) => ({ ...prev, [key]: { kind: 'signing' } }))
+    /**
+     * Run the full per-wallet flow for a single execution item. Each call
+     * touches only `states[key]` — different wallets never collide because
+     * the functional update closes over a distinct `key`.
+     *
+     * On entry checks `stopRequestedRef.current` so queued p-limit tasks
+     * that haven't started yet skip without doing any RPC work.
+     */
+    const runOneWallet = async (item: BatchExecutionItem): Promise<void> => {
+      const key = item.walletAddress.toLowerCase()
+      if (stopRequestedRef.current) {
+        setStates((prev) => ({ ...prev, [key]: { kind: 'skipped' } }))
+        counters.skipped += 1
+        return
+      }
+      setStates((prev) => ({ ...prev, [key]: { kind: 'signing' } }))
 
-        let hash: Hex
-        try {
-          if (token.isNative) {
-            const override = item.nativeGasOverride
-            hash = await sendNative({
-              slug: chainSlug,
-              alchemyApiKey,
-              signerAddress: item.walletAddress,
-              to: draft.destination,
-              value: item.sendAmountWei,
-              ...(override?.gas !== undefined && { gas: override.gas }),
-              ...(override?.maxFeePerGas !== undefined && {
-                maxFeePerGas: override.maxFeePerGas,
-              }),
-              ...(override?.maxPriorityFeePerGas !== undefined && {
-                maxPriorityFeePerGas: override.maxPriorityFeePerGas,
-              }),
-              ...(override?.gasPrice !== undefined && {
-                gasPrice: override.gasPrice,
-              }),
-            })
-          } else {
-            hash = await sendErc20({
-              slug: chainSlug,
-              alchemyApiKey,
-              signerAddress: item.walletAddress,
-              token: token.contractAddress as Address,
-              decimals: token.decimals,
-              to: draft.destination,
-              amountUnits: item.sendAmountWei,
-            })
-          }
-        } catch (err) {
-          // Mirror TransactionStatus: log the raw error so users can copy
-          // it from DevTools when the humanised string is too generic.
-          console.error('[batch] broadcast failed', {
-            wallet: item.walletAddress,
-            slug: chainSlug,
-            isNative: token.isNative,
-            err,
-          })
-          const msg = humanizeViemError(err)
-          setStates((prev) => ({
-            ...prev,
-            [key]: { kind: 'failed', error: msg },
-          }))
-          failedCount += 1
-          continue
-        }
-
-        setStates((prev) => ({ ...prev, [key]: { kind: 'pending', hash } }))
-
-        try {
-          const receipt = await waitForReceipt({
+      let hash: Hex
+      try {
+        if (token.isNative) {
+          const override = item.nativeGasOverride
+          hash = await sendNative({
             slug: chainSlug,
             alchemyApiKey,
-            hash,
+            signerAddress: item.walletAddress,
+            to: draft.destination,
+            value: item.sendAmountWei,
+            ...(override?.gas !== undefined && { gas: override.gas }),
+            ...(override?.maxFeePerGas !== undefined && {
+              maxFeePerGas: override.maxFeePerGas,
+            }),
+            ...(override?.maxPriorityFeePerGas !== undefined && {
+              maxPriorityFeePerGas: override.maxPriorityFeePerGas,
+            }),
+            ...(override?.gasPrice !== undefined && {
+              gasPrice: override.gasPrice,
+            }),
           })
-          if (receipt.status === 'success') {
-            setStates((prev) => ({
-              ...prev,
-              [key]: { kind: 'confirmed', hash, receipt },
-            }))
-            confirmedCount += 1
-            // Refresh this wallet's balances in the background.
-            retryWallet(item.walletAddress)
-          } else {
-            setStates((prev) => ({
-              ...prev,
-              [key]: {
-                kind: 'failed',
-                error: 'Transaction reverted on-chain',
-                hash,
-              },
-            }))
-            failedCount += 1
-          }
-        } catch (err) {
-          console.error('[batch] receipt wait failed', {
-            wallet: item.walletAddress,
+        } else {
+          hash = await sendErc20({
             slug: chainSlug,
-            hash,
-            err,
+            alchemyApiKey,
+            signerAddress: item.walletAddress,
+            token: token.contractAddress as Address,
+            decimals: token.decimals,
+            to: draft.destination,
+            amountUnits: item.sendAmountWei,
           })
-          const msg = humanizeViemError(err)
+        }
+      } catch (err) {
+        // Mirror TransactionStatus: log the raw error so users can copy
+        // it from DevTools when the humanised string is too generic.
+        console.error('[batch] broadcast failed', {
+          wallet: item.walletAddress,
+          slug: chainSlug,
+          isNative: token.isNative,
+          err,
+        })
+        const msg = humanizeViemError(err)
+        setStates((prev) => ({
+          ...prev,
+          [key]: { kind: 'failed', error: msg },
+        }))
+        counters.failed += 1
+        return
+      }
+
+      setStates((prev) => ({ ...prev, [key]: { kind: 'pending', hash } }))
+
+      try {
+        const receipt = await waitForReceipt({
+          slug: chainSlug,
+          alchemyApiKey,
+          hash,
+        })
+        if (receipt.status === 'success') {
           setStates((prev) => ({
             ...prev,
-            [key]: { kind: 'failed', error: msg, hash },
+            [key]: { kind: 'confirmed', hash, receipt },
           }))
-          failedCount += 1
+          counters.confirmed += 1
+          // Refresh this wallet's balances in the background. Called per
+          // confirmed wallet — with parallel completion several may fire
+          // in rapid succession, which is fine: retryWallet is idempotent.
+          retryWallet(item.walletAddress)
+        } else {
+          setStates((prev) => ({
+            ...prev,
+            [key]: {
+              kind: 'failed',
+              error: 'Transaction reverted on-chain',
+              hash,
+            },
+          }))
+          counters.failed += 1
         }
+      } catch (err) {
+        console.error('[batch] receipt wait failed', {
+          wallet: item.walletAddress,
+          slug: chainSlug,
+          hash,
+          err,
+        })
+        const msg = humanizeViemError(err)
+        setStates((prev) => ({
+          ...prev,
+          [key]: { kind: 'failed', error: msg, hash },
+        }))
+        counters.failed += 1
       }
+    }
+
+    void (async () => {
+      // Re-clamp here as a defence in depth. The preview already clamps,
+      // but a direct programmatic mount (or a future caller bypassing the
+      // input) could still pass a NaN / out-of-range value.
+      const limitSize = clampConcurrency(concurrentTasks ?? 1)
+      const limit = pLimit(limitSize)
+
+      // Drive a single map → Promise.all so EVERY task is submitted to
+      // p-limit immediately. p-limit itself enforces the parallelism cap;
+      // we don't have to gate the submission loop ourselves.
+      await Promise.all(
+        selectedItems.map((item) => limit(() => runOneWallet(item))),
+      )
 
       // Final summary toast. We use `info` rather than `success` because
       // mixed results are common and `success` would over-claim.
       const total = selectedItems.length
       const parts: string[] = []
-      parts.push(`${confirmedCount} confirmed`)
-      if (failedCount > 0) parts.push(`${failedCount} failed`)
-      if (skippedCount > 0) parts.push(`${skippedCount} skipped`)
+      parts.push(`${counters.confirmed} confirmed`)
+      if (counters.failed > 0) parts.push(`${counters.failed} failed`)
+      if (counters.skipped > 0) parts.push(`${counters.skipped} skipped`)
       const summary = `Batch send complete: ${parts.join(', ')} (of ${total})`
-      if (failedCount === 0 && skippedCount === 0) {
+      if (counters.failed === 0 && counters.skipped === 0) {
         toast.success(summary)
-      } else if (confirmedCount === 0) {
+      } else if (counters.confirmed === 0) {
         toast.error(summary)
       } else {
         toast.info(summary)
