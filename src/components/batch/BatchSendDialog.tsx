@@ -16,7 +16,7 @@ import {
 } from '@/components/batch/BatchSendForm'
 import {
   BatchSendPreview,
-  type BatchExecutionItem,
+  type BatchConfirmPayload,
 } from '@/components/batch/BatchSendPreview'
 import { BatchSendStatus } from '@/components/batch/BatchSendStatus'
 
@@ -48,9 +48,11 @@ export function BatchSendDialog({
 }: BatchSendDialogProps): React.ReactElement {
   const [step, setStep] = React.useState<Step>('form')
   const [draft, setDraft] = React.useState<BatchDraft | null>(null)
-  const [executionItems, setExecutionItems] = React.useState<
-    BatchExecutionItem[] | null
-  >(null)
+  // Bundled payload from BatchSendPreview: the filtered execution items +
+  // the parallelism limit chosen by the user. Stored as one object so the
+  // two values stay in lockstep when the user backs out and re-confirms.
+  const [confirmedPayload, setConfirmedPayload] =
+    React.useState<BatchConfirmPayload | null>(null)
 
   // Resolve the chosen token from the live hook output — this guarantees
   // the preview/status steps always see the FRESHEST holder list, even if
@@ -70,7 +72,7 @@ export function BatchSendDialog({
     if (open && !prevOpenRef.current) {
       setStep('form')
       setDraft(null)
-      setExecutionItems(null)
+      setConfirmedPayload(null)
       setBroadcastInFlight(false)
     }
     prevOpenRef.current = open
@@ -135,8 +137,8 @@ export function BatchSendDialog({
             onBack={() => {
               setStep('form')
             }}
-            onConfirm={(items) => {
-              setExecutionItems(items)
+            onConfirm={(payload) => {
+              setConfirmedPayload(payload)
               setStep('status')
             }}
           />
@@ -148,12 +150,13 @@ export function BatchSendDialog({
 
         {step === 'status' &&
           draft !== null &&
-          executionItems !== null &&
+          confirmedPayload !== null &&
           selectedToken !== null && (
             <BatchSendStatus
               draft={draft}
               token={selectedToken}
-              selectedItems={executionItems}
+              selectedItems={confirmedPayload.items}
+              concurrentTasks={confirmedPayload.concurrentTasks}
               onDone={() => {
                 setBroadcastInFlight(false)
                 onOpenChange(false)

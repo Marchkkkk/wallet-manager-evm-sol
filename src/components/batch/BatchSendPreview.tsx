@@ -27,6 +27,8 @@ import { AddressDisplay } from '@/components/shared/AddressDisplay'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Separator } from '@/components/ui/separator'
 import {
@@ -34,6 +36,30 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+
+/**
+ * Hard-coded clamp range for the "Concurrent tasks" control. The lower
+ * bound preserves today's sequential behaviour (1 = one wallet at a time).
+ * The upper bound exists to protect Alchemy's free-tier 25 RPS budget:
+ * each per-wallet send fires ~3-5 RPC calls + receipt polling, so 10
+ * parallel sends saturates the budget without exceeding it.
+ */
+export const BATCH_CONCURRENCY_MIN = 1
+export const BATCH_CONCURRENCY_MAX = 10
+export const BATCH_CONCURRENCY_DEFAULT = 1
+
+/**
+ * Clamp + sanitise any incoming concurrency number into the legal range.
+ * Falls back to the default for NaN / Infinity / non-finite inputs so
+ * downstream consumers (p-limit) never see garbage.
+ */
+export function clampConcurrency(n: number): number {
+  if (!Number.isFinite(n)) return BATCH_CONCURRENCY_DEFAULT
+  const floored = Math.floor(n)
+  if (floored < BATCH_CONCURRENCY_MIN) return BATCH_CONCURRENCY_MIN
+  if (floored > BATCH_CONCURRENCY_MAX) return BATCH_CONCURRENCY_MAX
+  return floored
+}
 
 /**
  * Per-wallet gas / fee numbers that preview hands to status.
@@ -70,11 +96,22 @@ export interface BatchExecutionItem extends BatchableHolder {
   nativeGasOverride?: BatchNativeGasOverride
 }
 
+/**
+ * Payload handed to {@link BatchSendPreviewProps.onConfirm} when the user
+ * presses "Confirm". `items` is the filtered list of ready, selected rows;
+ * `concurrentTasks` is the (already-clamped) parallelism value the user
+ * chose in the preview UI.
+ */
+export interface BatchConfirmPayload {
+  items: BatchExecutionItem[]
+  concurrentTasks: number
+}
+
 export interface BatchSendPreviewProps {
   draft: BatchDraft
   token: BatchableToken
   onBack: () => void
-  onConfirm: (selectedItems: BatchExecutionItem[]) => void
+  onConfirm: (payload: BatchConfirmPayload) => void
 }
 
 // ---------------------------------------------------------------------------
@@ -195,6 +232,21 @@ export function BatchSendPreview({
   const slug = (chain?.slug ?? token.chainSlug) as ChainSlug
   const nativeDecimals = chain?.nativeDecimals ?? 18
   const nativeSymbol = chain?.nativeSymbol ?? '?'
+
+  // User-chosen parallelism, stored as a string so the controlled input
+  // can show a transient empty value while the user edits. We clamp on
+  // every keystroke (so `15 → 10`) but allow the field to be momentarily
+  // blank — useful when the user wants to retype from scratch. On blur or
+  // confirm the value is normalised back into the legal range.
+  const [concurrentInput, setConcurrentInput] = React.useState<string>(
+    String(BATCH_CONCURRENCY_DEFAULT),
+  )
+  /** Numeric value handed to the payload — empty / NaN snaps to default. */
+  const concurrentTasksNumeric = React.useMemo<number>(() => {
+    if (concurrentInput.trim() === '') return BATCH_CONCURRENCY_DEFAULT
+    const n = parseInt(concurrentInput, 10)
+    return clampConcurrency(n)
+  }, [concurrentInput])
 
   // Initial row records: all selected, all loading. Keyed by lowercase
   // wallet address. We use a `Record<string, RowRecord>` rather than a
@@ -500,7 +552,7 @@ export function BatchSendPreview({
       items.push(item)
     }
     if (items.length === 0) return
-    onConfirm(items)
+    onConfirm({ items, concurrentTasks: concurrentTasksNumeric })
   }
 
   // ------------------------------------------------------------------
@@ -591,6 +643,58 @@ export function BatchSendPreview({
           </tbody>
         </table>
       </ScrollArea>
+
+      {/* Concurrency control — lives between the table and the totals so
+          the user sees "this many holders" before deciding parallelism. */}
+      <div className="flex items-center gap-2 rounded-md border bg-card/40 px-3 py-2">
+        <Label
+          htmlFor="batch-concurrent"
+          className="text-xs text-muted-foreground uppercase tracking-wide whitespace-nowrap"
+        >
+          Concurrent tasks
+        </Label>
+        <Input
+          id="batch-concurrent"
+          type="number"
+          inputMode="numeric"
+          min={BATCH_CONCURRENCY_MIN}
+          max={BATCH_CONCURRENCY_MAX}
+          value={concurrentInput}
+          onChange={(e) => {
+            const raw = e.target.value
+            // Allow transient empty value so `clear()` actually clears.
+            // The numeric memo above snaps blank to the default for the
+            // payload; on blur (below) we restore a visible default.
+            if (raw === '') {
+              setConcurrentInput('')
+              return
+            }
+            const parsed = parseInt(raw, 10)
+            if (!Number.isFinite(parsed)) return
+            setConcurrentInput(String(clampConcurrency(parsed)))
+          }}
+          onBlur={() => {
+            // Normalise on focus-out so the user never sees an empty
+            // field once they tab away — keeps the totals strip honest.
+            if (
+              concurrentInput.trim() === '' ||
+              !Number.isFinite(parseInt(concurrentInput, 10))
+            ) {
+              setConcurrentInput(String(BATCH_CONCURRENCY_DEFAULT))
+            }
+          }}
+          className="h-8 w-16 text-xs tabular-nums"
+          aria-describedby="batch-concurrent-hint"
+          data-testid="batch-concurrent-input"
+        />
+        <span
+          id="batch-concurrent-hint"
+          className="text-[10px] text-muted-foreground"
+        >
+          ({BATCH_CONCURRENCY_MIN}–{BATCH_CONCURRENCY_MAX}) — parallel sends
+          from different wallets
+        </span>
+      </div>
 
       {/* Totals strip */}
       <div className="grid grid-cols-3 gap-3 rounded-md border bg-card/40 px-3 py-2 text-xs">

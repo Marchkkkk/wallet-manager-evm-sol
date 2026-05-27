@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 
 import {
   BatchSendPreview,
-  type BatchExecutionItem,
+  type BatchConfirmPayload,
 } from '@/components/batch/BatchSendPreview'
 import type { BatchableToken, BatchableHolder } from '@/hooks/useBatchableTokens'
 import type { BatchDraft } from '@/components/batch/BatchSendForm'
@@ -230,7 +230,7 @@ function draftFor(token: BatchableToken): BatchDraft {
 
 function renderPreview(
   token: BatchableToken,
-  onConfirm?: (items: BatchExecutionItem[]) => void,
+  onConfirm?: (payload: BatchConfirmPayload) => void,
   onBack?: () => void,
 ): ReturnType<typeof render> {
   return render(
@@ -380,7 +380,7 @@ describe('BatchSendPreview — basic ERC-20 flow', () => {
       makeHolder(HOLDER_A, '100000000'),
       makeHolder(HOLDER_B, '200000000'),
     ])
-    const onConfirm = vi.fn<(items: BatchExecutionItem[]) => void>()
+    const onConfirm = vi.fn<(payload: BatchConfirmPayload) => void>()
     renderPreview(token, onConfirm)
     const user = userEvent.setup()
 
@@ -399,13 +399,16 @@ describe('BatchSendPreview — basic ERC-20 flow', () => {
     await user.click(screen.getByRole('button', { name: /confirm/i }))
 
     expect(onConfirm).toHaveBeenCalledTimes(1)
-    const items = onConfirm.mock.calls[0]?.[0]
-    if (!items) throw new Error('items missing')
+    const payload = onConfirm.mock.calls[0]?.[0]
+    if (!payload) throw new Error('payload missing')
+    const items = payload.items
     expect(items).toHaveLength(1)
     expect(items[0]?.walletAddress).toBe(HOLDER_B)
     // ERC-20: full amount, no native gas override.
     expect(items[0]?.sendAmountWei).toBe(200_000_000n)
     expect(items[0]?.nativeGasOverride).toBeUndefined()
+    // Concurrency defaults to 1 when the input wasn't touched.
+    expect(payload.concurrentTasks).toBe(1)
   })
 
   it('shows the per-row gas estimate in native + USD once ready', async () => {
@@ -475,7 +478,7 @@ describe('BatchSendPreview — native sweep', () => {
 
     const holder = nativeHolder(HOLDER_A)
     const token = makeNativeBatchToken([holder])
-    const onConfirm = vi.fn<(items: BatchExecutionItem[]) => void>()
+    const onConfirm = vi.fn<(payload: BatchConfirmPayload) => void>()
     renderPreview(token, onConfirm)
     const user = userEvent.setup()
 
@@ -490,8 +493,9 @@ describe('BatchSendPreview — native sweep', () => {
 
     await user.click(screen.getByRole('button', { name: /confirm/i }))
     expect(onConfirm).toHaveBeenCalledTimes(1)
-    const items = onConfirm.mock.calls[0]?.[0]
-    if (!items) throw new Error('items missing')
+    const payload = onConfirm.mock.calls[0]?.[0]
+    if (!payload) throw new Error('payload missing')
+    const items = payload.items
     expect(items).toHaveLength(1)
     expect(items[0]?.sendAmountWei).toBe(10n ** 18n - 10n ** 15n)
     expect(items[0]?.nativeGasOverride).toBeDefined()
@@ -520,6 +524,159 @@ describe('BatchSendPreview — native sweep', () => {
     )
     expect(cb).toHaveAttribute('data-state', 'unchecked')
     expect(cb).toBeDisabled()
+  })
+})
+
+describe('BatchSendPreview — Concurrent tasks input', () => {
+  // The estimator mocks fire once the preview mounts; resolve them so the
+  // Confirm button is enabled in time for the click in the payload test.
+  beforeEach(() => {
+    simulateErc20Mock.mockResolvedValue({ ok: true, gas: 60_000n })
+    estimateGasMock.mockResolvedValue({
+      gas: 60_000n,
+      totalWei: 1_000_000_000_000_000n,
+      mode: 'eip1559',
+      maxFeePerGas: 10n,
+    })
+  })
+
+  it('renders with a default value of 1', async () => {
+    const token = makeBatchToken([makeHolder(HOLDER_A)])
+    renderPreview(token)
+    const input = await screen.findByTestId('batch-concurrent-input')
+    expect((input as HTMLInputElement).value).toBe('1')
+  })
+
+  it('accepts a typed value within range (5)', async () => {
+    const token = makeBatchToken([makeHolder(HOLDER_A)])
+    renderPreview(token)
+    const user = userEvent.setup()
+    const input = (await screen.findByTestId(
+      'batch-concurrent-input',
+    )) as HTMLInputElement
+
+    await user.clear(input)
+    await user.type(input, '5')
+    expect(input.value).toBe('5')
+  })
+
+  it('clamps values above the max (15 → 10)', async () => {
+    const token = makeBatchToken([makeHolder(HOLDER_A)])
+    renderPreview(token)
+    const user = userEvent.setup()
+    const input = (await screen.findByTestId(
+      'batch-concurrent-input',
+    )) as HTMLInputElement
+
+    await user.clear(input)
+    await user.type(input, '15')
+    // After typing "1" the field reads "1", then "15" clamps to "10".
+    expect(input.value).toBe('10')
+  })
+
+  it('clamps values below the min (0 → 1)', async () => {
+    const token = makeBatchToken([makeHolder(HOLDER_A)])
+    renderPreview(token)
+    const user = userEvent.setup()
+    const input = (await screen.findByTestId(
+      'batch-concurrent-input',
+    )) as HTMLInputElement
+
+    await user.clear(input)
+    await user.type(input, '0')
+    expect(input.value).toBe('1')
+  })
+
+  it('clears the field transiently then restores default on blur', async () => {
+    const token = makeBatchToken([makeHolder(HOLDER_A)])
+    renderPreview(token)
+    const user = userEvent.setup()
+    const input = (await screen.findByTestId(
+      'batch-concurrent-input',
+    )) as HTMLInputElement
+
+    await user.clear(input)
+    // Transient: empty allowed so the user can retype from scratch.
+    expect(input.value).toBe('')
+    // Tab away → blur fires → default re-appears.
+    await user.tab()
+    expect(input.value).toBe('1')
+  })
+
+  it('falls back to default in the payload even when field is empty', async () => {
+    const token = makeBatchToken([makeHolder(HOLDER_A)])
+    const onConfirm = vi.fn<(payload: BatchConfirmPayload) => void>()
+    renderPreview(token, onConfirm)
+    const user = userEvent.setup()
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /confirm/i }),
+      ).toBeEnabled()
+    })
+
+    const input = (await screen.findByTestId(
+      'batch-concurrent-input',
+    )) as HTMLInputElement
+    await user.clear(input)
+    // Click Confirm WITHOUT tabbing away — payload should still receive 1.
+    await user.click(screen.getByRole('button', { name: /confirm/i }))
+
+    const payload = onConfirm.mock.calls[0]?.[0]
+    if (!payload) throw new Error('payload missing')
+    expect(payload.concurrentTasks).toBe(1)
+  })
+
+  it('passes the chosen concurrency to onConfirm', async () => {
+    const token = makeBatchToken([makeHolder(HOLDER_A)])
+    const onConfirm = vi.fn<(payload: BatchConfirmPayload) => void>()
+    renderPreview(token, onConfirm)
+    const user = userEvent.setup()
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /confirm/i }),
+      ).toBeEnabled()
+    })
+
+    const input = (await screen.findByTestId(
+      'batch-concurrent-input',
+    )) as HTMLInputElement
+    await user.clear(input)
+    await user.type(input, '4')
+
+    await user.click(screen.getByRole('button', { name: /confirm/i }))
+
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+    const payload = onConfirm.mock.calls[0]?.[0]
+    if (!payload) throw new Error('payload missing')
+    expect(payload.concurrentTasks).toBe(4)
+    expect(payload.items).toHaveLength(1)
+  })
+
+  it('still passes a clamped value of 10 when user types 99', async () => {
+    const token = makeBatchToken([makeHolder(HOLDER_A)])
+    const onConfirm = vi.fn<(payload: BatchConfirmPayload) => void>()
+    renderPreview(token, onConfirm)
+    const user = userEvent.setup()
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /confirm/i }),
+      ).toBeEnabled()
+    })
+
+    const input = (await screen.findByTestId(
+      'batch-concurrent-input',
+    )) as HTMLInputElement
+    await user.clear(input)
+    await user.type(input, '99')
+
+    await user.click(screen.getByRole('button', { name: /confirm/i }))
+
+    const payload = onConfirm.mock.calls[0]?.[0]
+    if (!payload) throw new Error('payload missing')
+    expect(payload.concurrentTasks).toBe(10)
   })
 })
 

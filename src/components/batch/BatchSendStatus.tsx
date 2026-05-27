@@ -49,6 +49,17 @@ export interface BatchSendStatusProps {
   token: BatchableToken
   /** Items handed from {@link BatchSendPreview} via its `onConfirm`. */
   selectedItems: BatchExecutionItem[]
+  /**
+   * User-chosen parallelism limit from the preview step. Expected in
+   * `[BATCH_CONCURRENCY_MIN, BATCH_CONCURRENCY_MAX]` but the broadcast
+   * loop re-clamps defensively before constructing the p-limit instance.
+   *
+   * NOTE: this prop is wired through in the same commit that introduces
+   * the preview UI but isn't read by the sequential loop yet — the
+   * parallel execution lands in a follow-up commit so each step stays
+   * green on its own.
+   */
+  concurrentTasks?: number
   onDone: () => void
   /**
    * Reports whether the broadcast loop is still mid-flight. The parent
@@ -86,9 +97,14 @@ export function BatchSendStatus({
   draft,
   token,
   selectedItems,
+  concurrentTasks: _concurrentTasks,
   onDone,
   onInFlightChange,
 }: BatchSendStatusProps): React.ReactElement {
+  // Underscore-prefixed so TS's noUnusedLocals stays happy. The next commit
+  // replaces the sequential loop below with a p-limit-throttled parallel
+  // map that consumes this value.
+  void _concurrentTasks
   const alchemyApiKey = useWalletStore((s) => s.apiKey)
   const retryWallet = useWalletStore((s) => s.retryWallet)
 
