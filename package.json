@@ -1,8 +1,37 @@
 {
-  "name": "evmwalletmanager",
+  "name": "wallet-manager-evm-sol",
+  "version": "0.1.0",
   "private": true,
-  "version": "0.0.0",
+  "description": "Self-hosted, browser-based multi-wallet manager for 11 EVM chains + Solana. Bring-your-own Alchemy / 0x API keys; private keys live in memory only.",
+  "license": "MIT",
+  "author": "Marchkkkk",
   "type": "module",
+  "homepage": "https://github.com/Marchkkkk/wallet-manager-evm-sol#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Marchkkkk/wallet-manager-evm-sol.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Marchkkkk/wallet-manager-evm-sol/issues"
+  },
+  "keywords": [
+    "ethereum",
+    "evm",
+    "solana",
+    "wallet",
+    "multi-wallet",
+    "portfolio",
+    "alchemy",
+    "0x",
+    "viem",
+    "self-hosted",
+    "react",
+    "vite",
+    "typescript"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
@@ -15,10 +44,17 @@
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.2.9",
+    "@scure/bip39": "^2.2.0",
+    "@solana-program/system": "^0.12.1",
+    "@solana-program/token": "^0.13.0",
+    "@solana/kit": "^6.9.0",
     "@tanstack/react-query": "^5.100.14",
     "@tanstack/react-query-devtools": "^5.100.14",
+    "@tanstack/react-virtual": "^3.13.26",
+    "bs58": "^6.0.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "ed25519-hd-key": "^2.0.0",
     "lucide-react": "^1.16.0",
     "next-themes": "^0.4.6",
     "p-limit": "^7.3.0",
