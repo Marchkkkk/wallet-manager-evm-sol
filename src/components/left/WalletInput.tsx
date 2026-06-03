@@ -96,7 +96,19 @@ export function WalletInput(): React.ReactElement {
           setValue(e.target.value)
         }}
         onKeyDown={handleKeyDown}
-        className={cn('min-h-[120px] font-mono text-xs leading-relaxed')}
+        // Height is bounded so a large paste (hundreds of addresses)
+        // cannot push the Check button below the viewport:
+        //   - `field-sizing-fixed` overrides the base Textarea's
+        //     `field-sizing-content`, which otherwise auto-grows the
+        //     element to fit ALL content (no upper bound). With `fixed`
+        //     the height is governed by CSS only.
+        //   - `max-h-[200px]` caps growth at ~9 visible rows of mono text.
+        //   - `resize-none` prevents the user from dragging the grab handle
+        //     and re-introducing the overflow.
+        //   - `overflow-y-auto` makes long pastes scroll inside the box.
+        className={cn(
+          'field-sizing-fixed min-h-[120px] max-h-[200px] resize-none overflow-y-auto font-mono text-xs leading-relaxed',
+        )}
         spellCheck={false}
         autoCorrect="off"
         autoCapitalize="off"
