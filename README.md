@@ -113,6 +113,17 @@ To use a fresh key set, click the gear icon in the header → **Clear**.
 
 Restrict your API keys by **origin allowlist** on the Alchemy / 0x dashboards. The keys are scoped to read-only data, but you should still gate them.
 
+> ### ⚠️ Enable every required network in the Alchemy dashboard
+>
+> The Alchemy Portfolio API will only return data for chains that are **explicitly enabled on your Alchemy app**. Any chain not enabled comes back as an `"Unsupported network"` error and silently disappears from the UI for the wallets that requested it.
+>
+> In your Alchemy dashboard, open your app → **Networks** (or **Endpoints → Core RPC**) and enable **all 12** of:
+>
+> - **EVM (11):** Ethereum, Polygon, BNB Smart Chain, Avalanche, Arbitrum One, Optimism, Base, Linea, Gnosis, Zora, ZKsync Era
+> - **Solana (1):** Solana Mainnet
+>
+> If you skip a network, the API responds correctly for the chains you *did* enable but returns no data (and emits a console warning) for the ones you didn't — easy to miss, easy to misdiagnose as "the app is broken". Enable everything from the table in [Supported chains](#supported-chains) before troubleshooting elsewhere.
+
 ---
 
 ## Usage
